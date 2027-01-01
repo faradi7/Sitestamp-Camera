@@ -1,0 +1,493 @@
+package com.example.ui.gallery
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Business
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.model.DateFormatOption
+import com.example.model.PhaseTag
+import com.example.model.buildMapGeoUri
+import com.example.model.formatAccuracy
+import com.example.model.formatAltitude
+import com.example.model.formatBearing
+import com.example.model.formatCoordinates
+import com.example.model.formatTimestamp
+import com.example.ui.camera.SiteStampViewModel
+import com.example.ui.theme.AsphaltBlack
+import com.example.ui.theme.GraphiteCard
+import com.example.ui.theme.HazardRed
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.SafetyAmber
+import com.example.ui.theme.SlateOutline
+import kotlinx.coroutines.launch
+
+@Composable
+fun PhotoDetailScreen(
+    photoId: Long,
+    viewModel: SiteStampViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val config by viewModel.stampConfig.collectAsStateWithLifecycle()
+    val photo by viewModel.repository.observePhoto(photoId)
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Scaffold(
+        containerColor = AsphaltBlack,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Surface(color = ObsidianSurface) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("detail_back_button"),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+                    Text(
+                        text = "Photo Inspection",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    photo?.let { item ->
+                        IconButton(
+                            onClick = {
+                                val uri = Uri.parse(item.uriString)
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/jpeg"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        buildString {
+                                            if (item.projectName.isNotBlank()) appendLine(item.projectName)
+                                            if (item.caption.isNotBlank()) appendLine(item.caption)
+                                            appendLine(
+                                                formatTimestamp(
+                                                    item.timestampMillis,
+                                                    DateFormatOption.SITE_LONG,
+                                                    true,
+                                                )
+                                            )
+                                            if (item.latitude != null && item.longitude != null) {
+                                                appendLine(
+                                                    formatCoordinates(item.latitude, item.longitude, config.coordFormat)
+                                                )
+                                            }
+                                            if (item.addressLine.isNotBlank()) append(item.addressLine)
+                                        }.trim(),
+                                    )
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share Site Photo"))
+                                }
+                            },
+                            modifier = Modifier.testTag("share_photo_button"),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = stringResource(R.string.cd_share_photo),
+                            )
+                        }
+                        IconButton(
+                            onClick = { showDeleteDialog = true },
+                            modifier = Modifier.testTag("delete_photo_button"),
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.cd_delete_photo),
+                                tint = HazardRed,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        val item = photo
+        if (item == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Photo not found.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            val phase = runCatching { PhaseTag.valueOf(item.phaseTag) }.getOrDefault(PhaseTag.NONE)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                // Pinch-to-zoom image frame
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(420.dp)
+                        .background(Color.Black)
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale > 1f) {
+                                    Offset(
+                                        (offset.x + pan.x).coerceIn(-600f, 600f),
+                                        (offset.y + pan.y).coerceIn(-600f, 600f),
+                                    )
+                                } else {
+                                    Offset.Zero
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = item.uriString,
+                        contentDescription = item.caption.ifBlank { "Stamped site photo" },
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y,
+                            ),
+                    )
+                }
+
+                // Metadata card
+                Surface(
+                    color = GraphiteCard,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SlateOutline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "CAPTURE METADATA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SafetyAmber,
+                            )
+                            if (phase != PhaseTag.NONE) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(phase.color)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = phase.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = AsphaltBlack,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        MetaRow(
+                            icon = Icons.Outlined.Schedule,
+                            label = "Timestamp",
+                            value = formatTimestamp(item.timestampMillis, config.dateFormat, true),
+                            mono = true,
+                        )
+
+                        if (item.latitude != null && item.longitude != null) {
+                            val coordStr = formatCoordinates(item.latitude, item.longitude, config.coordFormat)
+                            val extra = buildList {
+                                item.altitudeMeters?.let { add("Alt ${formatAltitude(it, config.unit)}") }
+                                item.accuracyMeters?.let { add("Acc ${formatAccuracy(it, config.unit)}") }
+                            }.joinToString(" • ")
+
+                            MetaRow(
+                                icon = Icons.Outlined.LocationOn,
+                                label = "GPS Coordinates",
+                                value = if (extra.isNotBlank()) "$coordStr\n$extra" else coordStr,
+                                mono = true,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(
+                                            ClipData.newPlainText("GPS Coordinates", coordStr)
+                                        )
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Coordinates copied")
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, SlateOutline),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("copy_coords_button"),
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copy GPS", style = MaterialTheme.typography.labelLarge)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val geo = buildMapGeoUri(
+                                            item.latitude,
+                                            item.longitude,
+                                            item.projectName.ifBlank { item.caption },
+                                        )
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(geo)))
+                                        }
+                                    },
+                                    border = BorderStroke(1.dp, SafetyAmber.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("open_maps_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Map,
+                                        contentDescription = null,
+                                        tint = SafetyAmber,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        "Open Map",
+                                        style = MaterialTheme.typography.labelLarge.copy(color = SafetyAmber),
+                                    )
+                                }
+                            }
+                        }
+
+                        item.azimuthDegrees?.let { az ->
+                            MetaRow(
+                                icon = Icons.Outlined.Explore,
+                                label = "Compass Bearing",
+                                value = formatBearing(az),
+                                mono = true,
+                            )
+                        }
+
+                        if (item.addressLine.isNotBlank()) {
+                            MetaRow(
+                                icon = Icons.Outlined.LocationOn,
+                                label = "Site Address",
+                                value = item.addressLine,
+                            )
+                        }
+
+                        if (item.projectName.isNotBlank() || item.caption.isNotBlank() || item.inspectorName.isNotBlank()) {
+                            HorizontalDivider(color = SlateOutline)
+                        }
+
+                        if (item.projectName.isNotBlank()) {
+                            MetaRow(
+                                icon = Icons.Outlined.Business,
+                                label = "Project",
+                                value = item.projectName,
+                            )
+                        }
+                        if (item.caption.isNotBlank()) {
+                            MetaRow(
+                                icon = Icons.Outlined.EditNote,
+                                label = "Caption / Note",
+                                value = item.caption,
+                            )
+                        }
+                        if (item.inspectorName.isNotBlank()) {
+                            MetaRow(
+                                icon = Icons.Outlined.Badge,
+                                label = "Inspector / Crew",
+                                value = item.inspectorName,
+                            )
+                        }
+
+                        Text(
+                            text = "${item.displayName}  •  ${item.widthPx}×${item.heightPx}px",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (showDeleteDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDeleteDialog = false },
+                    containerColor = ObsidianSurface,
+                    title = { Text("Delete Photo?") },
+                    text = { Text("This removes the stamped photo from SiteStamp and your device gallery.") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showDeleteDialog = false
+                                viewModel.deletePhoto(item) { onBack() }
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = HazardRed),
+                        ) {
+                            Text("Delete")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDeleteDialog = false }) {
+                            Text("Cancel")
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    mono: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = SafetyAmber,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(18.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = if (mono) {
+                    MaterialTheme.typography.labelMedium.copy(color = Color.White)
+                } else {
+                    MaterialTheme.typography.bodyMedium.copy(color = Color.White)
+                },
+            )
+        }
+    }
+}

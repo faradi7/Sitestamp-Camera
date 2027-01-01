@@ -1,0 +1,6 @@
+{
+  "name": "SiteStamp",
+  "description": "Construction timestamp camera with live GPS coordinates, compass bearing, reverse-geocoded site address, and custom field captions burned directly into photos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

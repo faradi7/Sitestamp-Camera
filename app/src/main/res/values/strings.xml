@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">SiteStamp</string>
+    <string name="camera_permission_title">Camera Access Required</string>
+    <string name="camera_permission_body">SiteStamp needs your camera to capture construction photos with live timestamps, GPS coordinates, compass bearing, and captions.</string>
+    <string name="grant_camera">Enable Camera</string>
+    <string name="open_settings">Open Settings</string>
+    <string name="grant_location">Enable GPS</string>
+    <string name="nav_camera">Camera</string>
+    <string name="nav_gallery">Site Log</string>
+    <string name="nav_settings">Stamp Setup</string>
+    <string name="cd_shutter">Capture stamped photo</string>
+    <string name="cd_switch_camera">Switch camera lens</string>
+    <string name="cd_flash_mode">Cycle flash mode</string>
+    <string name="cd_open_gallery">Open site photo log</string>
+    <string name="cd_open_caption">Edit project and caption</string>
+    <string name="cd_open_settings">Stamp settings</string>
+    <string name="cd_toggle_grid">Toggle composition grid</string>
+    <string name="cd_import_photo">Import and stamp existing photo</string>
+    <string name="cd_share_photo">Share stamped photo</string>
+    <string name="cd_delete_photo">Delete photo</string>
+    <string name="cd_copy_coords">Copy GPS coordinates</string>
+    <string name="cd_open_maps">Open location in maps</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="empty_gallery_title">No Site Photos Yet</string>
+    <string name="empty_gallery_body">Capture a stamped inspection photo with the camera or import an existing photo from your device.</string>
+    <string name="empty_gallery_cta">Open Camera</string>
+    <string name="import_stamp_cta">Import Photo</string>
+</resources>
