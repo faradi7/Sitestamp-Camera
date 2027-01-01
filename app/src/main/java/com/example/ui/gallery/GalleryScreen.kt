@@ -33,10 +33,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,7 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.SitePhotoEntity
-import com.example.model.PhaseTag
+import com.example.model.TagCategory
 import com.example.ui.camera.CameraEvent
 import com.example.ui.camera.SiteStampViewModel
 import com.example.ui.theme.AsphaltBlack
@@ -96,11 +98,12 @@ fun GalleryScreen(
     onOpenPhoto: (Long) -> Unit,
 ) {
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
+    val allTags by viewModel.allTags.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isCapturing.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedPhase by remember { mutableStateOf<PhaseTag?>(null) }
+    var selectedTagKey by remember { mutableStateOf<String?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -119,17 +122,28 @@ fun GalleryScreen(
         }
     }
 
-    val filteredPhotos = remember(allPhotos, searchQuery, selectedPhase) {
+    val filteredPhotos = remember(allPhotos, searchQuery, selectedTagKey) {
         val q = searchQuery.trim().lowercase(Locale.getDefault())
+        val activeFilter = selectedTagKey?.lowercase(Locale.getDefault())
         allPhotos.filter { photo ->
-            val matchesPhase = selectedPhase == null || photo.phaseTag == selectedPhase!!.name
+            val matchesTag = when {
+                activeFilter == null -> true
+                activeFilter == "__video__" -> photo.mediaType == "VIDEO"
+                activeFilter.startsWith("phase:") ->
+                    photo.phaseTag.equals(activeFilter.removePrefix("phase:"), ignoreCase = true)
+                activeFilter.startsWith("weather:") ->
+                    photo.weatherTag.equals(activeFilter.removePrefix("weather:"), ignoreCase = true)
+                else -> true
+            }
             val matchesQuery = q.isEmpty() ||
                 photo.projectName.lowercase(Locale.getDefault()).contains(q) ||
                 photo.caption.lowercase(Locale.getDefault()).contains(q) ||
                 photo.addressLine.lowercase(Locale.getDefault()).contains(q) ||
                 photo.inspectorName.lowercase(Locale.getDefault()).contains(q) ||
-                photo.phaseTag.lowercase(Locale.getDefault()).contains(q)
-            matchesPhase && matchesQuery
+                photo.phaseTag.lowercase(Locale.getDefault()).contains(q) ||
+                photo.weatherTag.lowercase(Locale.getDefault()).contains(q) ||
+                photo.mediaType.lowercase(Locale.getDefault()).contains(q)
+            matchesTag && matchesQuery
         }
     }
 
@@ -160,11 +174,21 @@ fun GalleryScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Site Photo Log",
+                            text = "Site Media Log",
                             style = MaterialTheme.typography.titleLarge,
                         )
+                        val videoCount = remember(allPhotos) { allPhotos.count { it.mediaType == "VIDEO" } }
+                        val photoCount = allPhotos.size - videoCount
+                        val summaryText = buildList {
+                            if (photoCount > 0 || videoCount == 0) {
+                                add("$photoCount ${if (photoCount == 1) "photo" else "photos"}")
+                            }
+                            if (videoCount > 0) {
+                                add("$videoCount ${if (videoCount == 1) "video" else "videos"}")
+                            }
+                        }.joinToString(" • ")
                         Text(
-                            text = "${allPhotos.size} stamped ${if (allPhotos.size == 1) "photo" else "photos"}",
+                            text = summaryText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -218,7 +242,7 @@ fun GalleryScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search project, caption, address…") },
+                    placeholder = { Text("Search project, tag, cuaca, address…") },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -251,8 +275,8 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
-                        selected = selectedPhase == null,
-                        onClick = { selectedPhase = null },
+                        selected = selectedTagKey == null,
+                        onClick = { selectedTagKey = null },
                         label = { Text("All") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SafetyAmber.copy(alpha = 0.2f),
@@ -260,34 +284,66 @@ fun GalleryScreen(
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
-                            selected = selectedPhase == null,
+                            selected = selectedTagKey == null,
                             borderColor = SlateOutline,
                             selectedBorderColor = SafetyAmber,
                         ),
                     )
-                    PhaseTag.entries.filter { it != PhaseTag.NONE }.forEach { tag ->
-                        val active = selectedPhase == tag
+                    if (allPhotos.any { it.mediaType == "VIDEO" }) {
+                        val videoActive = selectedTagKey == "__video__"
+                        FilterChip(
+                            selected = videoActive,
+                            onClick = { selectedTagKey = if (videoActive) null else "__video__" },
+                            label = { Text("Video") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Videocam,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (videoActive) SafetyAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SafetyAmber.copy(alpha = 0.2f),
+                                selectedLabelColor = SafetyAmber,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = videoActive,
+                                borderColor = SlateOutline,
+                                selectedBorderColor = SafetyAmber,
+                            ),
+                        )
+                    }
+                    allTags.forEach { tag ->
+                        val key = if (tag.category == TagCategory.WEATHER.name) {
+                            "weather:${tag.name}"
+                        } else {
+                            "phase:${tag.name}"
+                        }
+                        val active = selectedTagKey == key
+                        val tagColor = Color(tag.colorHex)
                         FilterChip(
                             selected = active,
-                            onClick = { selectedPhase = if (active) null else tag },
-                            label = { Text(tag.label) },
+                            onClick = { selectedTagKey = if (active) null else key },
+                            label = { Text(tag.name) },
                             leadingIcon = {
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(tag.color),
+                                        .background(tagColor),
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = tag.color.copy(alpha = 0.2f),
+                                selectedContainerColor = tagColor.copy(alpha = 0.2f),
                                 selectedLabelColor = Color.White,
                             ),
                             border = FilterChipDefaults.filterChipBorder(
                                 enabled = true,
                                 selected = active,
                                 borderColor = SlateOutline,
-                                selectedBorderColor = tag.color,
+                                selectedBorderColor = tagColor,
                             ),
                         )
                     }
@@ -341,7 +397,9 @@ private fun PhotoGridCard(
     photo: SitePhotoEntity,
     onClick: () -> Unit,
 ) {
-    val phase = runCatching { PhaseTag.valueOf(photo.phaseTag) }.getOrDefault(PhaseTag.NONE)
+    val isVideo = photo.mediaType == "VIDEO"
+    val hasPhase = photo.phaseTag.isNotBlank() && !photo.phaseTag.equals("NONE", ignoreCase = true)
+    val phaseColor = Color(photo.phaseColorHex)
     val shortDate = remember(photo.timestampMillis) {
         SimpleDateFormat("MMM d • HH:mm", Locale.getDefault()).format(Date(photo.timestampMillis))
     }
@@ -358,12 +416,32 @@ private fun PhotoGridCard(
             .testTag("photo_card_${photo.id}"),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = photo.uriString,
-                contentDescription = photo.caption.ifBlank { photo.projectName.ifBlank { "Site photo" } },
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (isVideo) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF1F2833), Color(0xFF0E1319))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayCircle,
+                        contentDescription = "Play video",
+                        tint = SafetyAmber.copy(alpha = 0.92f),
+                        modifier = Modifier.size(52.dp),
+                    )
+                }
+            } else {
+                AsyncImage(
+                    model = photo.uriString,
+                    contentDescription = photo.caption.ifBlank { photo.projectName.ifBlank { "Site photo" } },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             // Bottom gradient info scrim
             Box(
@@ -397,29 +475,67 @@ private fun PhotoGridCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (photo.weatherTag.isNotBlank()) {
+                        Text(
+                            text = photo.weatherTag,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = Color.White.copy(alpha = 0.82f),
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
-            if (phase != PhaseTag.NONE) {
+            if (hasPhase) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(phase.color)
+                        .background(phaseColor)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = phase.shortLabel,
+                        text = photo.phaseTag.take(10).uppercase(Locale.getDefault()),
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = AsphaltBlack,
                             fontWeight = FontWeight.Bold,
                         ),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (isVideo) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        text = formatGalleryDuration(photo.durationSeconds),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
         }
     }
+}
+
+private fun formatGalleryDuration(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
 }
 
 @Composable

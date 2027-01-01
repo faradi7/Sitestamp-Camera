@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.LocationStatus
 import com.example.model.LogoPosition
-import com.example.model.PhaseTag
 import com.example.model.StampConfig
 import com.example.model.StampPosition
 import com.example.model.StampStyle
@@ -45,6 +44,12 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SafetyAmber
 import com.example.ui.theme.SpaceGroteskFontFamily
+import java.util.Locale
+
+data class OverlayBadge(
+    val shortLabel: String,
+    val color: Color,
+)
 
 @Composable
 fun StampOverlay(
@@ -56,7 +61,20 @@ fun StampOverlay(
     val loc = telemetry.location
     val hasLock = loc.status == LocationStatus.LOCKED
 
-    val phase = if (config.showPhaseTag && config.phaseTag != PhaseTag.NONE) config.phaseTag else null
+    val phase = if (config.showPhaseTag && config.phaseTagName.isNotBlank()) {
+        OverlayBadge(
+            shortLabel = config.phaseTagShort.ifBlank {
+                config.phaseTagName.take(5).uppercase(Locale.getDefault())
+            },
+            color = Color(config.phaseTagColorHex),
+        )
+    } else null
+    val weather = if (config.showWeatherTag && config.weatherTagName.isNotBlank()) {
+        OverlayBadge(
+            shortLabel = config.weatherTagName.uppercase(Locale.getDefault()),
+            color = Color(config.weatherTagColorHex),
+        )
+    } else null
     val project = if (config.showProjectName && config.projectName.isNotBlank()) config.projectName.trim() else null
     val ts = if (config.showTimestamp) {
         formatTimestamp(telemetry.epochMillis, config.dateFormat, config.showTimezone)
@@ -90,7 +108,7 @@ fun StampOverlay(
     } else null
     val showDial = config.showCompassDial && telemetry.compass.isAvailable
 
-    val hasAny = phase != null || project != null || ts != null || coords != null ||
+    val hasAny = phase != null || weather != null || project != null || ts != null || coords != null ||
         metaLine != null || addr != null || caption != null || inspector != null || showDial
     if (!hasAny) return
 
@@ -98,6 +116,7 @@ fun StampOverlay(
         StampStyle.SITE_BAR -> SiteBarOverlay(
             config = config,
             phase = phase,
+            weather = weather,
             project = project,
             timestamp = ts,
             coords = coords,
@@ -113,6 +132,7 @@ fun StampOverlay(
         StampStyle.BLUEPRINT -> BlueprintOverlay(
             config = config,
             phase = phase,
+            weather = weather,
             project = project,
             timestamp = ts,
             coords = coords,
@@ -128,6 +148,7 @@ fun StampOverlay(
         StampStyle.MINIMAL -> MinimalOverlay(
             config = config,
             phase = phase,
+            weather = weather,
             project = project,
             timestamp = ts,
             coords = coords,
@@ -146,7 +167,8 @@ fun StampOverlay(
 @Composable
 private fun SiteBarOverlay(
     config: StampConfig,
-    phase: PhaseTag?,
+    phase: OverlayBadge?,
+    weather: OverlayBadge?,
     project: String?,
     timestamp: String?,
     coords: String?,
@@ -196,13 +218,16 @@ private fun SiteBarOverlay(
                     modifier = Modifier.padding(bottom = 2.dp),
                 )
             }
-            if (phase != null || project != null) {
+            if (phase != null || weather != null || project != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (phase != null) {
-                        PhaseMiniBadge(phase = phase, scale = scale)
+                        TagMiniBadge(badge = phase, scale = scale)
+                    }
+                    if (weather != null) {
+                        WeatherMiniBadge(badge = weather, scale = scale)
                     }
                     if (project != null) {
                         Text(
@@ -311,7 +336,8 @@ private fun SiteBarOverlay(
 @Composable
 private fun BlueprintOverlay(
     config: StampConfig,
-    phase: PhaseTag?,
+    phase: OverlayBadge?,
+    weather: OverlayBadge?,
     project: String?,
     timestamp: String?,
     coords: String?,
@@ -355,13 +381,16 @@ private fun BlueprintOverlay(
                     modifier = Modifier.padding(bottom = 2.dp),
                 )
             }
-            if (phase != null || project != null) {
+            if (phase != null || weather != null || project != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (phase != null) {
-                        PhaseMiniBadge(phase = phase, scale = scale, sharpCorners = true)
+                        TagMiniBadge(badge = phase, scale = scale, sharpCorners = true)
+                    }
+                    if (weather != null) {
+                        WeatherMiniBadge(badge = weather, scale = scale, sharpCorners = true)
                     }
                     if (project != null) {
                         Text(
@@ -403,7 +432,7 @@ private fun BlueprintOverlay(
                 if (showDial) {
                     MiniCompassDial(
                         azimuthDegrees = azimuth,
-                        size = (42f * scale.coerceAtMost(1.08f)).dp,
+                        size = (44f * scale.coerceAtMost(1.08f)).dp,
                     )
                 }
             }
@@ -447,7 +476,8 @@ private fun BlueprintRow(
 @Composable
 private fun MinimalOverlay(
     config: StampConfig,
-    phase: PhaseTag?,
+    phase: OverlayBadge?,
+    weather: OverlayBadge?,
     project: String?,
     timestamp: String?,
     coords: String?,
@@ -490,13 +520,16 @@ private fun MinimalOverlay(
                     modifier = Modifier.padding(bottom = 3.dp),
                 )
             }
-            if (phase != null || project != null) {
+            if (phase != null || weather != null || project != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (phase != null) {
-                        PhaseMiniBadge(phase = phase, scale = scale)
+                        TagMiniBadge(badge = phase, scale = scale)
+                    }
+                    if (weather != null) {
+                        WeatherMiniBadge(badge = weather, scale = scale)
                     }
                     if (project != null) {
                         Text(
@@ -598,15 +631,15 @@ private fun MinimalOverlay(
         if (showDial) {
             MiniCompassDial(
                 azimuthDegrees = azimuth,
-                size = (46f * scale.coerceAtMost(1.1f)).dp,
+                size = (48f * scale.coerceAtMost(1.1f)).dp,
             )
         }
     }
 }
 
 @Composable
-private fun PhaseMiniBadge(
-    phase: PhaseTag,
+private fun TagMiniBadge(
+    badge: OverlayBadge,
     scale: Float,
     sharpCorners: Boolean = false,
 ) {
@@ -614,17 +647,44 @@ private fun PhaseMiniBadge(
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(phase.color)
+            .background(badge.color)
             .padding(horizontal = 5.dp, vertical = 1.dp),
     ) {
         Text(
-            text = phase.shortLabel,
+            text = badge.shortLabel,
             style = TextStyle(
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = (8.2f * scale).sp,
                 color = Color(0xFF111317),
                 letterSpacing = 0.5.sp,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun WeatherMiniBadge(
+    badge: OverlayBadge,
+    scale: Float,
+    sharpCorners: Boolean = false,
+) {
+    val shape = if (sharpCorners) RoundedCornerShape(0.dp) else RoundedCornerShape(3.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(badge.color.copy(alpha = 0.22f))
+            .border(0.75.dp, badge.color, shape)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    ) {
+        Text(
+            text = badge.shortLabel,
+            style = TextStyle(
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = (7.8f * scale).sp,
+                color = badge.color,
+                letterSpacing = 0.4.sp,
             ),
         )
     }

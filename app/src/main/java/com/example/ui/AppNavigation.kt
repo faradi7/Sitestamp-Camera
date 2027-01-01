@@ -18,11 +18,13 @@ import com.example.ui.camera.SiteStampViewModel
 import com.example.ui.gallery.GalleryScreen
 import com.example.ui.gallery.PhotoDetailScreen
 import com.example.ui.settings.StampSettingsScreen
+import com.example.ui.settings.TagsManagerScreen
 
 object SiteStampRoutes {
     const val CAMERA = "camera"
     const val GALLERY = "gallery"
     const val SETTINGS = "settings"
+    const val TAGS = "tags"
     const val PHOTO_DETAIL = "photo_detail/{photoId}"
 
     fun photoDetail(photoId: Long) = "photo_detail/$photoId"
@@ -49,6 +51,7 @@ fun SiteStampNavHost(viewModel: SiteStampViewModel) {
                 viewModel = viewModel,
                 onOpenGallery = { navController.navigate(SiteStampRoutes.GALLERY) },
                 onOpenSettings = { navController.navigate(SiteStampRoutes.SETTINGS) },
+                onOpenTags = { navController.navigate(SiteStampRoutes.TAGS) },
             )
         }
 
@@ -76,6 +79,14 @@ fun SiteStampNavHost(viewModel: SiteStampViewModel) {
 
         composable(SiteStampRoutes.SETTINGS) {
             StampSettingsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenTags = { navController.navigate(SiteStampRoutes.TAGS) },
+            )
+        }
+
+        composable(SiteStampRoutes.TAGS) {
+            TagsManagerScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
             )

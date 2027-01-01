@@ -11,11 +11,14 @@ import com.example.data.SiteStampRepository
 import com.example.data.local.CaptionPresetEntity
 import com.example.data.local.PresetType
 import com.example.data.local.SitePhotoEntity
+import com.example.data.local.SiteTagEntity
 import com.example.model.AspectRatioOption
+import com.example.model.CaptureMode
 import com.example.model.FlashModeOption
 import com.example.model.LocationStatus
 import com.example.model.PhaseTag
 import com.example.model.StampConfig
+import com.example.model.TagCategory
 import com.example.model.TelemetryState
 import com.example.sensor.CompassTracker
 import com.example.sensor.LocationTracker
@@ -47,6 +50,12 @@ class SiteStampViewModel(
     val compassTracker: CompassTracker,
     private val stampRenderer: StampRenderer,
 ) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultTagsSeeded()
+        }
+    }
 
     private val clockFlow = flow {
         while (true) {
@@ -101,11 +110,26 @@ class SiteStampViewModel(
         initialValue = emptyList(),
     )
 
+    val allTags: StateFlow<List<SiteTagEntity>> = repository.allTags.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
     private val _isCapturing = MutableStateFlow(false)
     val isCapturing: StateFlow<Boolean> = _isCapturing.asStateFlow()
 
     private val _isFrontCamera = MutableStateFlow(false)
     val isFrontCamera: StateFlow<Boolean> = _isFrontCamera.asStateFlow()
+
+    private val _captureMode = MutableStateFlow(CaptureMode.PHOTO)
+    val captureMode: StateFlow<CaptureMode> = _captureMode.asStateFlow()
+
+    private val _isRecordingVideo = MutableStateFlow(false)
+    val isRecordingVideo: StateFlow<Boolean> = _isRecordingVideo.asStateFlow()
+
+    private val _recordingSeconds = MutableStateFlow(0)
+    val recordingSeconds: StateFlow<Int> = _recordingSeconds.asStateFlow()
 
     private val _events = MutableSharedFlow<CameraEvent>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
@@ -126,6 +150,17 @@ class SiteStampViewModel(
 
     fun toggleCameraLens() {
         _isFrontCamera.value = !_isFrontCamera.value
+    }
+
+    fun setCaptureMode(mode: CaptureMode) {
+        if (!_isRecordingVideo.value) {
+            _captureMode.value = mode
+        }
+    }
+
+    fun setRecordingState(recording: Boolean, elapsedSeconds: Int = 0) {
+        _isRecordingVideo.value = recording
+        _recordingSeconds.value = elapsedSeconds
     }
 
     fun updateConfig(transform: (StampConfig) -> StampConfig) {
@@ -150,7 +185,8 @@ class SiteStampViewModel(
             val next = when (current.aspectRatio) {
                 AspectRatioOption.FOUR_THREE -> AspectRatioOption.SIXTEEN_NINE
                 AspectRatioOption.SIXTEEN_NINE -> AspectRatioOption.ONE_ONE
-                AspectRatioOption.ONE_ONE -> AspectRatioOption.FOUR_THREE
+                AspectRatioOption.ONE_ONE -> AspectRatioOption.FULL
+                AspectRatioOption.FULL -> AspectRatioOption.FOUR_THREE
             }
             current.copy(aspectRatio = next)
         }
@@ -160,21 +196,29 @@ class SiteStampViewModel(
         projectName: String,
         caption: String,
         inspectorName: String,
-        phaseTag: PhaseTag,
+        phaseName: String,
+        phaseShort: String,
+        phaseColorHex: Long,
+        weatherName: String,
+        weatherColorHex: Long,
     ) {
         updateConfig {
             it.copy(
                 projectName = projectName.trim(),
                 caption = caption.trim(),
                 inspectorName = inspectorName.trim(),
-                phaseTag = phaseTag,
+                phaseTagName = phaseName,
+                phaseTagShort = phaseShort,
+                phaseTagColorHex = phaseColorHex,
+                weatherTagName = weatherName,
+                weatherTagColorHex = weatherColorHex,
             )
         }
     }
 
-    fun addCaptionPreset(text: String, phaseTag: PhaseTag) {
+    fun addCaptionPreset(text: String, phaseTag: String) {
         viewModelScope.launch {
-            repository.addPreset(text, PresetType.CAPTION, phaseTag.name)
+            repository.addPreset(text, PresetType.CAPTION, phaseTag)
         }
     }
 
@@ -187,6 +231,52 @@ class SiteStampViewModel(
     fun deletePreset(id: Long) {
         viewModelScope.launch {
             repository.deletePreset(id)
+        }
+    }
+
+    fun addTag(
+        name: String,
+        shortLabel: String,
+        category: TagCategory,
+        colorHex: Long,
+    ) {
+        viewModelScope.launch {
+            val inserted = repository.addTag(name, shortLabel, category, colorHex)
+            if (inserted) {
+                _events.emit(CameraEvent.PhotoSaved(0L, "Tag \"$name\" added"))
+            } else {
+                _events.emit(CameraEvent.Error("Tag already exists or name is empty"))
+            }
+        }
+    }
+
+    fun deleteTag(id: Long) {
+        viewModelScope.launch {
+            repository.deleteTag(id)
+            _events.emit(CameraEvent.PhotoSaved(0L, "Tag deleted"))
+        }
+    }
+
+    fun exportTags(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val count = repository.exportTagsToUri(uri)
+                _events.emit(CameraEvent.PhotoSaved(0L, "Exported $count tags"))
+            }.onFailure { err ->
+                _events.emit(CameraEvent.Error(err.message ?: "Failed to export tags"))
+            }
+        }
+    }
+
+    fun importTags(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val count = repository.importTagsFromUri(uri)
+                val msg = if (count > 0) "Imported $count new tags" else "No new tags to import (all duplicates)"
+                _events.emit(CameraEvent.PhotoSaved(0L, msg))
+            }.onFailure { err ->
+                _events.emit(CameraEvent.Error(err.message ?: "Invalid tags JSON file"))
+            }
         }
     }
 
@@ -229,6 +319,48 @@ class SiteStampViewModel(
                 it.copy(customLogoPath = "", showLogo = true)
             }
             _events.emit(CameraEvent.PhotoSaved(0L, "Logo reset to PLN Enjiniring"))
+        }
+    }
+
+    fun recordVideoSaved(uri: Uri, displayName: String, durationSeconds: Int) {
+        val configSnapshot = stampConfig.value
+        val telemetrySnapshot = telemetryState.value
+        val captureTime = System.currentTimeMillis()
+        val loc = telemetrySnapshot.location
+        val hasLock = loc.status == LocationStatus.LOCKED
+
+        viewModelScope.launch {
+            runCatching {
+                val id = repository.savePhotoRecord(
+                    SitePhotoEntity(
+                        uriString = uri.toString(),
+                        displayName = displayName,
+                        timestampMillis = captureTime,
+                        latitude = if (hasLock) loc.latitude else null,
+                        longitude = if (hasLock) loc.longitude else null,
+                        altitudeMeters = if (hasLock) loc.altitudeMeters else null,
+                        accuracyMeters = if (hasLock) loc.accuracyMeters else null,
+                        azimuthDegrees = if (telemetrySnapshot.compass.isAvailable) {
+                            telemetrySnapshot.compass.azimuthDegrees
+                        } else null,
+                        addressLine = if (hasLock) loc.addressLine else "",
+                        projectName = configSnapshot.projectName,
+                        caption = configSnapshot.caption,
+                        inspectorName = configSnapshot.inspectorName,
+                        phaseTag = configSnapshot.phaseTagName,
+                        stampStyle = configSnapshot.style.name,
+                        widthPx = 0,
+                        heightPx = 0,
+                        mediaType = "VIDEO",
+                        durationSeconds = durationSeconds,
+                        weatherTag = configSnapshot.weatherTagName,
+                        phaseColorHex = configSnapshot.phaseTagColorHex,
+                    )
+                )
+                _events.emit(CameraEvent.PhotoSaved(id, "Video saved to SiteStamp"))
+            }.onFailure { err ->
+                _events.emit(CameraEvent.Error(err.message ?: "Failed to save video metadata"))
+            }
         }
     }
 
@@ -275,10 +407,14 @@ class SiteStampViewModel(
                         projectName = configSnapshot.projectName,
                         caption = configSnapshot.caption,
                         inspectorName = configSnapshot.inspectorName,
-                        phaseTag = configSnapshot.phaseTag.name,
+                        phaseTag = configSnapshot.phaseTagName,
                         stampStyle = configSnapshot.style.name,
                         widthPx = saved.widthPx,
                         heightPx = saved.heightPx,
+                        mediaType = "PHOTO",
+                        durationSeconds = 0,
+                        weatherTag = configSnapshot.weatherTagName,
+                        phaseColorHex = configSnapshot.phaseTagColorHex,
                     )
                 )
                 _events.emit(CameraEvent.PhotoSaved(id, "Stamped photo saved to SiteStamp"))
@@ -329,10 +465,14 @@ class SiteStampViewModel(
                         projectName = configSnapshot.projectName,
                         caption = configSnapshot.caption,
                         inspectorName = configSnapshot.inspectorName,
-                        phaseTag = configSnapshot.phaseTag.name,
+                        phaseTag = configSnapshot.phaseTagName,
                         stampStyle = configSnapshot.style.name,
                         widthPx = saved.widthPx,
                         heightPx = saved.heightPx,
+                        mediaType = "PHOTO",
+                        durationSeconds = 0,
+                        weatherTag = configSnapshot.weatherTagName,
+                        phaseColorHex = configSnapshot.phaseTagColorHex,
                     )
                 )
                 _events.emit(CameraEvent.PhotoSaved(id, "Imported photo stamped & saved"))

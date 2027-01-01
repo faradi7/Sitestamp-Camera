@@ -48,3 +48,24 @@ interface CaptionPresetDao {
     @Query("DELETE FROM caption_presets WHERE id = :id")
     suspend fun deleteById(id: Long)
 }
+
+@Dao
+interface SiteTagDao {
+    @Query("SELECT * FROM site_tags ORDER BY category ASC, name COLLATE NOCASE ASC")
+    fun observeAll(): Flow<List<SiteTagEntity>>
+
+    @Query("SELECT * FROM site_tags ORDER BY category ASC, name COLLATE NOCASE ASC")
+    suspend fun getAllSnapshot(): List<SiteTagEntity>
+
+    @Query("SELECT COUNT(*) FROM site_tags")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(tag: SiteTagEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(tags: List<SiteTagEntity>)
+
+    @Query("DELETE FROM site_tags WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}

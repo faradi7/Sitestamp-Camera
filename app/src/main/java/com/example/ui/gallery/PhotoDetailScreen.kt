@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -38,6 +40,8 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -72,11 +76,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.DateFormatOption
-import com.example.model.PhaseTag
 import com.example.model.buildMapGeoUri
 import com.example.model.formatAccuracy
 import com.example.model.formatAltitude
@@ -133,23 +137,26 @@ fun PhotoDetailScreen(
                             contentDescription = stringResource(R.string.cd_back),
                         )
                     }
+                    val isVideoTop = photo?.mediaType == "VIDEO"
                     Text(
-                        text = "Photo Inspection",
+                        text = if (isVideoTop) "Video Inspection" else "Photo Inspection",
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f),
                     )
                     photo?.let { item ->
+                        val isVideo = item.mediaType == "VIDEO"
                         IconButton(
                             onClick = {
                                 val uri = Uri.parse(item.uriString)
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "image/jpeg"
+                                    type = if (isVideo) "video/mp4" else "image/jpeg"
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     putExtra(
                                         Intent.EXTRA_TEXT,
                                         buildString {
                                             if (item.projectName.isNotBlank()) appendLine(item.projectName)
                                             if (item.caption.isNotBlank()) appendLine(item.caption)
+                                            if (item.weatherTag.isNotBlank()) appendLine("Cuaca: ${item.weatherTag}")
                                             appendLine(
                                                 formatTimestamp(
                                                     item.timestampMillis,
@@ -168,7 +175,12 @@ fun PhotoDetailScreen(
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 runCatching {
-                                    context.startActivity(Intent.createChooser(shareIntent, "Share Site Photo"))
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            shareIntent,
+                                            if (isVideo) "Share Site Video" else "Share Site Photo",
+                                        )
+                                    )
                                 }
                             },
                             modifier = Modifier.testTag("share_photo_button"),
@@ -207,7 +219,9 @@ fun PhotoDetailScreen(
                 )
             }
         } else {
-            val phase = runCatching { PhaseTag.valueOf(item.phaseTag) }.getOrDefault(PhaseTag.NONE)
+            val isVideo = item.mediaType == "VIDEO"
+            val hasPhase = item.phaseTag.isNotBlank() && !item.phaseTag.equals("NONE", ignoreCase = true)
+            val phaseColor = Color(item.phaseColorHex)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -215,41 +229,78 @@ fun PhotoDetailScreen(
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .verticalScroll(rememberScrollState()),
             ) {
-                // Pinch-to-zoom image frame
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp)
-                        .background(Color.Black)
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                                scale = nextScale
-                                offset = if (nextScale > 1f) {
-                                    Offset(
-                                        (offset.x + pan.x).coerceIn(-600f, 600f),
-                                        (offset.y + pan.y).coerceIn(-600f, 600f),
-                                    )
-                                } else {
-                                    Offset.Zero
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AsyncImage(
-                        model = item.uriString,
-                        contentDescription = item.caption.ifBlank { "Stamped site photo" },
-                        contentScale = ContentScale.Fit,
+                if (isVideo) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale,
-                                scaleY = scale,
-                                translationX = offset.x,
-                                translationY = offset.y,
-                            ),
-                    )
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    val initialUri = Uri.parse(item.uriString)
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    tag = initialUri
+                                    setVideoURI(initialUri)
+                                    setOnPreparedListener { mp ->
+                                        mp.isLooping = false
+                                        seekTo(1)
+                                    }
+                                }
+                            },
+                            update = { vv ->
+                                val targetUri = Uri.parse(item.uriString)
+                                if (vv.tag != targetUri) {
+                                    vv.tag = targetUri
+                                    vv.setVideoURI(targetUri)
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("detail_video_player"),
+                        )
+                    }
+                } else {
+                    // Pinch-to-zoom image frame
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .background(Color.Black)
+                            .pointerInput(Unit) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                    scale = nextScale
+                                    offset = if (nextScale > 1f) {
+                                        Offset(
+                                            (offset.x + pan.x).coerceIn(-600f, 600f),
+                                            (offset.y + pan.y).coerceIn(-600f, 600f),
+                                        )
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AsyncImage(
+                            model = item.uriString,
+                            contentDescription = item.caption.ifBlank { "Stamped site photo" },
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offset.x,
+                                    translationY = offset.y,
+                                ),
+                        )
+                    }
                 }
 
                 // Metadata card
@@ -275,15 +326,15 @@ fun PhotoDetailScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SafetyAmber,
                             )
-                            if (phase != PhaseTag.NONE) {
+                            if (hasPhase) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(phase.color)
+                                        .background(phaseColor)
                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                 ) {
                                     Text(
-                                        text = phase.label.uppercase(),
+                                        text = item.phaseTag.uppercase(),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             color = AsphaltBlack,
                                             fontWeight = FontWeight.Bold,
@@ -299,6 +350,28 @@ fun PhotoDetailScreen(
                             value = formatTimestamp(item.timestampMillis, config.dateFormat, true),
                             mono = true,
                         )
+
+                        if (isVideo) {
+                            MetaRow(
+                                icon = Icons.Outlined.Timer,
+                                label = "Video Duration",
+                                value = String.format(
+                                    java.util.Locale.US,
+                                    "%02d:%02d",
+                                    (item.durationSeconds.coerceAtLeast(0)) / 60,
+                                    (item.durationSeconds.coerceAtLeast(0)) % 60,
+                                ),
+                                mono = true,
+                            )
+                        }
+
+                        if (item.weatherTag.isNotBlank()) {
+                            MetaRow(
+                                icon = Icons.Outlined.WbSunny,
+                                label = "Cuaca / Weather",
+                                value = item.weatherTag,
+                            )
+                        }
 
                         if (item.latitude != null && item.longitude != null) {
                             val coordStr = formatCoordinates(item.latitude, item.longitude, config.coordFormat)
@@ -415,8 +488,13 @@ fun PhotoDetailScreen(
                             )
                         }
 
+                        val sizeSuffix = if (item.widthPx > 0 && item.heightPx > 0) {
+                            "  •  ${item.widthPx}×${item.heightPx}px"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "${item.displayName}  •  ${item.widthPx}×${item.heightPx}px",
+                            text = "${item.displayName}$sizeSuffix",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -430,8 +508,16 @@ fun PhotoDetailScreen(
                 AlertDialog(
                     onDismissRequest = { showDeleteDialog = false },
                     containerColor = ObsidianSurface,
-                    title = { Text("Delete Photo?") },
-                    text = { Text("This removes the stamped photo from SiteStamp and your device gallery.") },
+                    title = { Text(if (isVideo) "Delete Video?" else "Delete Photo?") },
+                    text = {
+                        Text(
+                            if (isVideo) {
+                                "This removes the recorded video from SiteStamp and your device gallery."
+                            } else {
+                                "This removes the stamped photo from SiteStamp and your device gallery."
+                            }
+                        )
+                    },
                     confirmButton = {
                         TextButton(
                             onClick = {

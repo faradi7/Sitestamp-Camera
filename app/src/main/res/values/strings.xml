@@ -25,4 +25,8 @@
     <string name="empty_gallery_body">Capture a stamped inspection photo with the camera or import an existing photo from your device.</string>
     <string name="empty_gallery_cta">Open Camera</string>
     <string name="import_stamp_cta">Import Photo</string>
+    <string name="cd_record_video">Start or stop video recording</string>
+    <string name="cd_manage_tags">Manage custom tags</string>
+    <string name="cd_export_tags">Export tags as JSON</string>
+    <string name="cd_import_tags">Import tags from JSON</string>
 </resources>

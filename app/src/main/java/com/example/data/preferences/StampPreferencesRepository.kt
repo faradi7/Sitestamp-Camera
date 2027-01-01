@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AspectRatioOption
@@ -61,6 +62,12 @@ class StampPreferencesRepository(private val context: Context) {
         val LOGO_POSITION = stringPreferencesKey("logo_position")
         val LOGO_SCALE = floatPreferencesKey("logo_scale")
         val LOGO_BACKING = stringPreferencesKey("logo_backing")
+        val SHOW_WEATHER = booleanPreferencesKey("show_weather_tag")
+        val PHASE_TAG_NAME = stringPreferencesKey("phase_tag_name")
+        val PHASE_TAG_SHORT = stringPreferencesKey("phase_tag_short")
+        val PHASE_TAG_COLOR = longPreferencesKey("phase_tag_color")
+        val WEATHER_TAG_NAME = stringPreferencesKey("weather_tag_name")
+        val WEATHER_TAG_COLOR = longPreferencesKey("weather_tag_color")
     }
 
     val configFlow: Flow<StampConfig> = context.stampDataStore.data.map { prefs ->
@@ -98,6 +105,12 @@ class StampPreferencesRepository(private val context: Context) {
             logoPosition = prefs[Keys.LOGO_POSITION].toEnumOrDefault(LogoPosition.TOP_LEFT),
             logoScale = prefs[Keys.LOGO_SCALE] ?: 1.0f,
             logoBacking = prefs[Keys.LOGO_BACKING].toEnumOrDefault(LogoBacking.WHITE),
+            showWeatherTag = prefs[Keys.SHOW_WEATHER] ?: true,
+            phaseTagName = prefs[Keys.PHASE_TAG_NAME] ?: "Inspection",
+            phaseTagShort = prefs[Keys.PHASE_TAG_SHORT] ?: "INSP",
+            phaseTagColorHex = prefs[Keys.PHASE_TAG_COLOR] ?: 0xFFFFB020,
+            weatherTagName = prefs[Keys.WEATHER_TAG_NAME] ?: "",
+            weatherTagColorHex = prefs[Keys.WEATHER_TAG_COLOR] ?: 0xFF38BDF8,
         )
     }
 
@@ -137,6 +150,12 @@ class StampPreferencesRepository(private val context: Context) {
                 logoPosition = prefs[Keys.LOGO_POSITION].toEnumOrDefault(LogoPosition.TOP_LEFT),
                 logoScale = prefs[Keys.LOGO_SCALE] ?: 1.0f,
                 logoBacking = prefs[Keys.LOGO_BACKING].toEnumOrDefault(LogoBacking.WHITE),
+                showWeatherTag = prefs[Keys.SHOW_WEATHER] ?: true,
+                phaseTagName = prefs[Keys.PHASE_TAG_NAME] ?: "Inspection",
+                phaseTagShort = prefs[Keys.PHASE_TAG_SHORT] ?: "INSP",
+                phaseTagColorHex = prefs[Keys.PHASE_TAG_COLOR] ?: 0xFFFFB020,
+                weatherTagName = prefs[Keys.WEATHER_TAG_NAME] ?: "",
+                weatherTagColorHex = prefs[Keys.WEATHER_TAG_COLOR] ?: 0xFF38BDF8,
             )
             val next = transform(current)
             prefs[Keys.STYLE] = next.style.name
@@ -172,6 +191,12 @@ class StampPreferencesRepository(private val context: Context) {
             prefs[Keys.LOGO_POSITION] = next.logoPosition.name
             prefs[Keys.LOGO_SCALE] = next.logoScale.coerceIn(0.6f, 1.6f)
             prefs[Keys.LOGO_BACKING] = next.logoBacking.name
+            prefs[Keys.SHOW_WEATHER] = next.showWeatherTag
+            prefs[Keys.PHASE_TAG_NAME] = next.phaseTagName
+            prefs[Keys.PHASE_TAG_SHORT] = next.phaseTagShort
+            prefs[Keys.PHASE_TAG_COLOR] = next.phaseTagColorHex
+            prefs[Keys.WEATHER_TAG_NAME] = next.weatherTagName
+            prefs[Keys.WEATHER_TAG_COLOR] = next.weatherTagColorHex
         }
     }
 

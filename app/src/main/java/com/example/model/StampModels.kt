@@ -60,6 +60,17 @@ enum class AspectRatioOption(val label: String, val ratio: Float) {
     FOUR_THREE("4:3", 3f / 4f),
     SIXTEEN_NINE("16:9", 9f / 16f),
     ONE_ONE("1:1", 1f),
+    FULL("Full", 0f),
+}
+
+enum class CaptureMode(val label: String) {
+    PHOTO("PHOTO"),
+    VIDEO("VIDEO"),
+}
+
+enum class TagCategory(val label: String) {
+    PHASE("Status / Phase"),
+    WEATHER("Cuaca"),
 }
 
 enum class FlashModeOption(val label: String) {
@@ -150,6 +161,12 @@ data class StampConfig(
     val logoPosition: LogoPosition = LogoPosition.TOP_LEFT,
     val logoScale: Float = 1.0f,
     val logoBacking: LogoBacking = LogoBacking.WHITE,
+    val showWeatherTag: Boolean = true,
+    val phaseTagName: String = "Inspection",
+    val phaseTagShort: String = "INSP",
+    val phaseTagColorHex: Long = 0xFFFFB020,
+    val weatherTagName: String = "",
+    val weatherTagColorHex: Long = 0xFF38BDF8,
 )
 
 data class CapturedStampInfo(

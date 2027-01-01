@@ -22,6 +22,10 @@ data class SitePhotoEntity(
     val stampStyle: String,
     val widthPx: Int,
     val heightPx: Int,
+    val mediaType: String = "PHOTO", // "PHOTO" or "VIDEO"
+    val durationSeconds: Int = 0,
+    val weatherTag: String = "",
+    val phaseColorHex: Long = 0xFFFFB020,
 )
 
 enum class PresetType {
@@ -35,5 +39,15 @@ data class CaptionPresetEntity(
     val text: String,
     val type: String, // PresetType.name
     val phaseTag: String = "NONE",
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "site_tags")
+data class SiteTagEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val shortLabel: String,
+    val category: String, // TagCategory.name: "PHASE" or "WEATHER"
+    val colorHex: Long,
     val createdAt: Long = System.currentTimeMillis(),
 )

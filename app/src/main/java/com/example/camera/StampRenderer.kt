@@ -158,6 +158,9 @@ class StampRenderer(private val context: Context) {
             src
         }
 
+        if (targetAspect <= 0f) {
+            return rotated
+        }
         val w = rotated.width
         val h = rotated.height
         val currentAspect = w.toFloat() / h.toFloat()
@@ -301,8 +304,14 @@ class StampRenderer(private val context: Context) {
         canvas.drawBitmap(bitmap, null, dstRect, imgPaint)
     }
 
+    private data class TagBadgeData(
+        val shortLabel: String,
+        val colorHex: Long,
+    )
+
     private data class StampLines(
-        val phaseTag: PhaseTag?,
+        val phaseBadge: TagBadgeData?,
+        val weatherBadge: TagBadgeData?,
         val project: String?,
         val timestamp: String?,
         val coords: String?,
@@ -322,7 +331,18 @@ class StampRenderer(private val context: Context) {
     ): StampLines {
         val loc = telemetry.location
         val hasLock = loc.status == LocationStatus.LOCKED
-        val phase = if (config.showPhaseTag && config.phaseTag != PhaseTag.NONE) config.phaseTag else null
+        val phase = if (config.showPhaseTag && config.phaseTagName.isNotBlank()) {
+            TagBadgeData(
+                shortLabel = config.phaseTagShort.ifBlank { config.phaseTagName.take(5).uppercase(Locale.getDefault()) },
+                colorHex = config.phaseTagColorHex,
+            )
+        } else null
+        val weather = if (config.showWeatherTag && config.weatherTagName.isNotBlank()) {
+            TagBadgeData(
+                shortLabel = config.weatherTagName.uppercase(Locale.getDefault()),
+                colorHex = config.weatherTagColorHex,
+            )
+        } else null
         val project = if (config.showProjectName && config.projectName.isNotBlank()) config.projectName.trim() else null
         val ts = if (config.showTimestamp) {
             formatTimestamp(timestampMillis, config.dateFormat, config.showTimezone)
@@ -360,7 +380,8 @@ class StampRenderer(private val context: Context) {
         } else null
 
         return StampLines(
-            phaseTag = phase,
+            phaseBadge = phase,
+            weatherBadge = weather,
             project = project,
             timestamp = ts,
             coords = coords,
@@ -420,8 +441,9 @@ class StampRenderer(private val context: Context) {
         }
 
         // Left amber/phase accent stripe
-        val accentColor = lines.phaseTag?.let { Color.argb(255, ((it.colorHex shr 16) and 0xFF).toInt(), ((it.colorHex shr 8) and 0xFF).toInt(), (it.colorHex and 0xFF).toInt()) }
-            ?: Color.rgb(255, 176, 32)
+        val accentColor = lines.phaseBadge?.let {
+            Color.argb(255, ((it.colorHex shr 16) and 0xFF).toInt(), ((it.colorHex shr 8) and 0xFF).toInt(), (it.colorHex and 0xFF).toInt())
+        } ?: Color.rgb(255, 176, 32)
         val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
         val accentPath = Path().apply {
             addRoundRect(
@@ -508,7 +530,7 @@ class StampRenderer(private val context: Context) {
             k to layout
         }
 
-        val hasHeader = lines.project != null || lines.phaseTag != null
+        val hasHeader = lines.project != null || lines.phaseBadge != null || lines.weatherBadge != null
         val headerHeight = if (hasHeader) 42f * unit else 0f
         val rowsHeight = rowLayouts.sumOf { (it.second.height + 8f * unit).toDouble() }.toFloat()
         val cardHeight = maxOf(
@@ -552,7 +574,7 @@ class StampRenderer(private val context: Context) {
         var y = cardRect.top + innerPad * 0.85f
         if (hasHeader) {
             var hx = cardRect.left + innerPad
-            lines.phaseTag?.let { tag ->
+            lines.phaseBadge?.let { tag ->
                 val tagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = monoTypeface
                     textSize = 18f * unit
@@ -570,7 +592,38 @@ class StampRenderer(private val context: Context) {
                 }
                 canvas.drawRect(badgeRect, badgePaint)
                 canvas.drawText(tagText, badgeRect.left + 9f * unit, badgeRect.top + 20f * unit, tagPaint)
-                hx = badgeRect.right + 12f * unit
+                hx = badgeRect.right + 10f * unit
+            }
+            lines.weatherBadge?.let { wTag ->
+                val wPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = monoTypeface
+                    textSize = 16f * unit
+                    color = Color.rgb(
+                        ((wTag.colorHex shr 16) and 0xFF).toInt(),
+                        ((wTag.colorHex shr 8) and 0xFF).toInt(),
+                        (wTag.colorHex and 0xFF).toInt(),
+                    )
+                }
+                val wText = wTag.shortLabel
+                val tw = wPaint.measureText(wText)
+                val badgeRect = RectF(hx, y + 1f * unit, hx + tw + 16f * unit, y + 27f * unit)
+                val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(
+                        52,
+                        ((wTag.colorHex shr 16) and 0xFF).toInt(),
+                        ((wTag.colorHex shr 8) and 0xFF).toInt(),
+                        (wTag.colorHex and 0xFF).toInt(),
+                    )
+                }
+                val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.5f * unit
+                    color = wPaint.color
+                }
+                canvas.drawRect(badgeRect, bg)
+                canvas.drawRect(badgeRect, stroke)
+                canvas.drawText(wText, badgeRect.left + 8f * unit, badgeRect.top + 19f * unit, wPaint)
+                hx = badgeRect.right + 10f * unit
             }
             lines.project?.let { proj ->
                 canvas.drawText(proj.take(36), hx, y + 24f * unit, headerPaint)
@@ -693,9 +746,10 @@ class StampRenderer(private val context: Context) {
 
         val blocks = mutableListOf<DrawBlock>()
 
-        // Header line: phase badge + project name
-        if (lines.phaseTag != null || lines.project != null) {
-            val tag = lines.phaseTag
+        // Header line: phase badge + weather badge + project name
+        if (lines.phaseBadge != null || lines.weatherBadge != null || lines.project != null) {
+            val tag = lines.phaseBadge
+            val wTag = lines.weatherBadge
             val proj = lines.project
             val projPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = displayTypeface
@@ -725,10 +779,37 @@ class StampRenderer(private val context: Context) {
                         }
                         canvas.drawRoundRect(rect, 5f * unit, 5f * unit, bg)
                         canvas.drawText(label, rect.left + 9f * unit, rect.top + 21f * unit, tagTextPaint)
+                        curX = rect.right + 10f * unit
+                    }
+                    if (wTag != null) {
+                        val wColor = Color.rgb(
+                            ((wTag.colorHex shr 16) and 0xFF).toInt(),
+                            ((wTag.colorHex shr 8) and 0xFF).toInt(),
+                            (wTag.colorHex and 0xFF).toInt(),
+                        )
+                        val wPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                            typeface = monoTypeface
+                            textSize = 17f * unit
+                            color = wColor
+                        }
+                        val wLabel = wTag.shortLabel
+                        val tw = wPaint.measureText(wLabel)
+                        val rect = RectF(curX, y + 3f * unit, curX + tw + 16f * unit, y + blockHeight - 3f * unit)
+                        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(58, Color.red(wColor), Color.green(wColor), Color.blue(wColor))
+                        }
+                        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = 1.6f * unit
+                            color = wColor
+                        }
+                        canvas.drawRoundRect(rect, 5f * unit, 5f * unit, bg)
+                        canvas.drawRoundRect(rect, 5f * unit, 5f * unit, stroke)
+                        canvas.drawText(wLabel, rect.left + 8f * unit, rect.top + 21f * unit, wPaint)
                         curX = rect.right + 12f * unit
                     }
                     if (proj != null) {
-                        canvas.drawText(proj.take(40), curX, y + 28f * unit, projPaint)
+                        canvas.drawText(proj.take(36), curX, y + 28f * unit, projPaint)
                     }
                 }
             )

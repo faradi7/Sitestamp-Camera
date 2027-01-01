@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LocalOffer
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -87,6 +88,7 @@ import kotlin.math.roundToInt
 fun StampSettingsScreen(
     viewModel: SiteStampViewModel,
     onBack: () -> Unit,
+    onOpenTags: () -> Unit,
 ) {
     val config by viewModel.stampConfig.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetryState.collectAsStateWithLifecycle()
@@ -573,14 +575,44 @@ fun StampSettingsScreen(
                 ToggleRow("Project Name", "Header site or job identifier", config.showProjectName) { v ->
                     viewModel.updateConfig { it.copy(showProjectName = v) }
                 }
-                ToggleRow("Phase Tag Badge", "Inspection, Progress, Safety, Defect…", config.showPhaseTag) { v ->
+                ToggleRow("Phase Tag Badge", "Inspection, Progress, Before, After, Safety…", config.showPhaseTag) { v ->
                     viewModel.updateConfig { it.copy(showPhaseTag = v) }
+                }
+                ToggleRow("Weather / Cuaca Tag", "Show weather condition badge on stamp", config.showWeatherTag) { v ->
+                    viewModel.updateConfig { it.copy(showWeatherTag = v) }
                 }
                 ToggleRow("Custom Caption", "Field note or observation text", config.showCaption) { v ->
                     viewModel.updateConfig { it.copy(showCaption = v) }
                 }
                 ToggleRow("Inspector / Crew", "Recorded-by attribution line", config.showInspector) { v ->
                     viewModel.updateConfig { it.copy(showInspector = v) }
+                }
+            }
+
+            // TAGS & CUACA MANAGER
+            SectionCard(title = "TAGS & CUACA") {
+                Text(
+                    text = "Add or remove custom status tags (Before, After, etc.) and weather tags (Cerah, Hujan, Mendung), search them, or import/export as JSON.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = onOpenTags,
+                    border = BorderStroke(1.dp, SafetyAmber.copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SafetyAmber),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_tags_manager_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocalOffer,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Manage Tags — Import / Export")
                 }
             }
 

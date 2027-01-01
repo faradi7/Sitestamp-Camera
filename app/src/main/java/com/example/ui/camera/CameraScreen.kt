@@ -1,9 +1,14 @@
 package com.example.ui.camera
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,8 +21,14 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -35,11 +46,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -57,6 +68,7 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.GridOff
@@ -92,6 +104,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -109,6 +122,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -116,6 +130,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.model.AspectRatioOption
+import com.example.model.CaptureMode
 import com.example.model.FlashModeOption
 import com.example.model.LocationStatus
 import com.example.model.LogoPosition
@@ -135,6 +151,8 @@ import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SlateOutline
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -145,6 +163,7 @@ fun CameraScreen(
     viewModel: SiteStampViewModel,
     onOpenGallery: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTags: () -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -157,10 +176,14 @@ fun CameraScreen(
     val telemetry by viewModel.telemetryState.collectAsStateWithLifecycle()
     val isCapturing by viewModel.isCapturing.collectAsStateWithLifecycle()
     val isFrontCamera by viewModel.isFrontCamera.collectAsStateWithLifecycle()
+    val captureMode by viewModel.captureMode.collectAsStateWithLifecycle()
+    val isRecordingVideo by viewModel.isRecordingVideo.collectAsStateWithLifecycle()
+    val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val latestPhoto by viewModel.latestPhoto.collectAsStateWithLifecycle()
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
     val captionPresets by viewModel.captionPresets.collectAsStateWithLifecycle()
     val projectPresets by viewModel.projectPresets.collectAsStateWithLifecycle()
+    val allTags by viewModel.allTags.collectAsStateWithLifecycle()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -177,6 +200,10 @@ fun CameraScreen(
     var maxZoom by remember { mutableFloatStateOf(4f) }
     var activeCamera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var recordingStartMs by remember { mutableStateOf(0L) }
+    var pendingVideoFileName by remember { mutableStateOf("") }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
     val flashAlpha = remember { Animatable(0f) }
@@ -195,6 +222,99 @@ fun CameraScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         viewModel.onLocationPermissionResult()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startVideoRecording() {
+        val vc = videoCapture ?: run {
+            scope.launch { snackbarHostState.showSnackbar("Video recorder unavailable") }
+            return
+        }
+        val ts = System.currentTimeMillis()
+        val dateTag = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(ts))
+        val fileName = "SITESTAMP_VID_$dateTag.mp4"
+        pendingVideoFileName = fileName
+
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SiteStamp")
+            }
+        }
+        val outputOptions = MediaStoreOutputOptions.Builder(
+            context.contentResolver,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+        )
+            .setContentValues(values)
+            .build()
+
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        recordingStartMs = ts
+        val pending = vc.output.prepareRecording(context, outputOptions).apply {
+            if (hasAudio) {
+                withAudioEnabled()
+            }
+        }
+        activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            when (event) {
+                is VideoRecordEvent.Start -> {
+                    viewModel.setRecordingState(true, 0)
+                }
+                is VideoRecordEvent.Finalize -> {
+                    val elapsed = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(1)
+                    viewModel.setRecordingState(false, 0)
+                    activeRecording = null
+                    if (!event.hasError()) {
+                        val uri = event.outputResults.outputUri
+                        viewModel.recordVideoSaved(uri, pendingVideoFileName, elapsed)
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Video recording failed: ${event.error}")
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        // Record with audio if granted, silently otherwise
+        startVideoRecording()
+    }
+
+    fun toggleVideoRecording() {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        val rec = activeRecording
+        if (rec != null) {
+            rec.stop()
+            return
+        }
+        val hasAudio = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            startVideoRecording()
+        }
+    }
+
+    // Live recording timer ticker
+    LaunchedEffect(isRecordingVideo) {
+        while (isRecordingVideo) {
+            val sec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
+            viewModel.setRecordingState(true, sec)
+            delay(500L)
+        }
     }
 
     // Request camera + location on first launch if not already granted
@@ -226,12 +346,16 @@ fun CameraScreen(
                     ) == PackageManager.PERMISSION_GRANTED
                     viewModel.startSensors()
                 }
-                Lifecycle.Event.ON_PAUSE -> viewModel.stopSensors()
+                Lifecycle.Event.ON_PAUSE -> {
+                    activeRecording?.stop()
+                    viewModel.stopSensors()
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            activeRecording?.stop()
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.stopSensors()
             captureExecutor.shutdown()
@@ -242,12 +366,8 @@ fun CameraScreen(
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
-                is CameraEvent.PhotoSaved -> {
-                    snackbarHostState.showSnackbar(event.message)
-                }
-                is CameraEvent.Error -> {
-                    snackbarHostState.showSnackbar(event.message)
-                }
+                is CameraEvent.PhotoSaved -> snackbarHostState.showSnackbar(event.message)
+                is CameraEvent.Error -> snackbarHostState.showSnackbar(event.message)
             }
         }
     }
@@ -269,8 +389,8 @@ fun CameraScreen(
         }
     }
 
-    // Bind CameraX whenever camera permission or lens changes
-    LaunchedEffect(hasCameraPermission, isFrontCamera, previewViewRef) {
+    // Bind CameraX whenever camera permission, lens, or mode changes
+    LaunchedEffect(hasCameraPermission, isFrontCamera, captureMode, previewViewRef) {
         val previewView = previewViewRef ?: return@LaunchedEffect
         if (!hasCameraPermission) return@LaunchedEffect
 
@@ -284,18 +404,6 @@ fun CameraScreen(
                     .build()
                     .also { it.surfaceProvider = previewView.surfaceProvider }
 
-                val capture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .setTargetRotation(displayRot)
-                    .setFlashMode(
-                        when (config.flashMode) {
-                            FlashModeOption.OFF -> ImageCapture.FLASH_MODE_OFF
-                            FlashModeOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
-                            FlashModeOption.ON -> ImageCapture.FLASH_MODE_ON
-                        }
-                    )
-                    .build()
-
                 val selector = if (isFrontCamera) {
                     CameraSelector.DEFAULT_FRONT_CAMERA
                 } else {
@@ -303,14 +411,37 @@ fun CameraScreen(
                 }
 
                 cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    capture,
-                )
+
+                val camera = if (captureMode == CaptureMode.VIDEO) {
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(
+                            QualitySelector.fromOrderedList(
+                                listOf(Quality.HD, Quality.SD, Quality.FHD)
+                            )
+                        )
+                        .build()
+                    val vc = VideoCapture.withOutput(recorder)
+                    videoCapture = vc
+                    imageCapture = null
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                } else {
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .setTargetRotation(displayRot)
+                        .setFlashMode(
+                            when (config.flashMode) {
+                                FlashModeOption.OFF -> ImageCapture.FLASH_MODE_OFF
+                                FlashModeOption.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                                FlashModeOption.ON -> ImageCapture.FLASH_MODE_ON
+                            }
+                        )
+                        .build()
+                    imageCapture = capture
+                    videoCapture = null
+                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                }
+
                 activeCamera = camera
-                imageCapture = capture
                 cameraError = null
 
                 camera.cameraInfo.zoomState.observe(lifecycleOwner) { zs ->
@@ -375,21 +506,22 @@ fun CameraScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars),
-            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // TOP INSTRUMENT BAR
+            // TOP INSTRUMENT BAR — always pinned on top with zIndex and compact flexible GPS pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .zIndex(2f)
+                    .background(AsphaltBlack)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // GPS live pill
                 GpsStatusPill(
                     status = telemetry.location.status,
                     accuracyMeters = telemetry.location.accuracyMeters,
                     unit = config.unit,
+                    modifier = Modifier.weight(1f, fill = false),
                     onClick = {
                         if (telemetry.location.status == LocationStatus.NO_PERMISSION) {
                             locationPermissionLauncher.launch(
@@ -404,7 +536,9 @@ fun CameraScreen(
                     },
                 )
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(modifier = Modifier.weight(1f))
+
+                if (captureMode == CaptureMode.PHOTO) {
                     IconButton(
                         onClick = { viewModel.cycleFlashMode() },
                         modifier = Modifier.testTag("flash_toggle_button"),
@@ -422,66 +556,93 @@ fun CameraScreen(
                             } else SafetyAmber,
                         )
                     }
+                }
 
-                    IconButton(
-                        onClick = { viewModel.updateConfig { it.copy(showGrid = !it.showGrid) } },
-                        modifier = Modifier.testTag("grid_toggle_button"),
-                    ) {
-                        Icon(
-                            imageVector = if (config.showGrid) Icons.Outlined.GridOn else Icons.Outlined.GridOff,
-                            contentDescription = stringResource(R.string.cd_toggle_grid),
-                            tint = if (config.showGrid) SafetyAmber else Color.White.copy(alpha = 0.7f),
-                        )
-                    }
+                IconButton(
+                    onClick = { viewModel.updateConfig { it.copy(showGrid = !it.showGrid) } },
+                    modifier = Modifier.testTag("grid_toggle_button"),
+                ) {
+                    Icon(
+                        imageVector = if (config.showGrid) Icons.Outlined.GridOn else Icons.Outlined.GridOff,
+                        contentDescription = stringResource(R.string.cd_toggle_grid),
+                        tint = if (config.showGrid) SafetyAmber else Color.White.copy(alpha = 0.7f),
+                    )
+                }
 
-                    Surface(
-                        color = GraphiteCard,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, SlateOutline),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { viewModel.cycleAspectRatio() }
-                            .testTag("aspect_ratio_button"),
-                    ) {
-                        Text(
-                            text = config.aspectRatio.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        )
-                    }
+                Surface(
+                    color = GraphiteCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SlateOutline),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !isRecordingVideo) { viewModel.cycleAspectRatio() }
+                        .testTag("aspect_ratio_button"),
+                ) {
+                    Text(
+                        text = config.aspectRatio.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                }
 
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("open_settings_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = stringResource(R.string.cd_open_settings),
-                            tint = Color.White,
-                        )
-                    }
+                IconButton(
+                    onClick = onOpenSettings,
+                    enabled = !isRecordingVideo,
+                    modifier = Modifier.testTag("open_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = stringResource(R.string.cd_open_settings),
+                        tint = Color.White,
+                    )
                 }
             }
 
-            // VIEWFINDER FRAME
-            Box(
+            // BOUNDED VIEWFINDER FRAME — BoxWithConstraints + clipToBounds prevents ANY overflow over top bar!
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center,
             ) {
+                val frameModifier = if (config.aspectRatio == AspectRatioOption.FULL) {
+                    Modifier.fillMaxSize()
+                } else {
+                    val targetRatio = config.aspectRatio.ratio // width / height
+                    val availableRatio = maxWidth / maxHeight
+                    if (availableRatio > targetRatio) {
+                        val fitHeight = maxHeight
+                        val fitWidth = fitHeight * targetRatio
+                        Modifier.size(width = fitWidth, height = fitHeight)
+                    } else {
+                        val fitWidth = maxWidth
+                        val fitHeight = fitWidth / targetRatio
+                        Modifier.size(width = fitWidth, height = fitHeight)
+                    }
+                }
+
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(config.aspectRatio.ratio)
-                        .clip(RoundedCornerShape(14.dp))
+                    modifier = frameModifier
+                        .clip(
+                            if (config.aspectRatio == AspectRatioOption.FULL) {
+                                RoundedCornerShape(0.dp)
+                            } else RoundedCornerShape(14.dp)
+                        )
                         .background(Color(0xFF060709))
-                        .border(1.dp, SlateOutline.copy(alpha = 0.6f), RoundedCornerShape(14.dp)),
+                        .border(
+                            width = if (config.aspectRatio == AspectRatioOption.FULL) 0.dp else 1.dp,
+                            color = SlateOutline.copy(alpha = 0.6f),
+                            shape = if (config.aspectRatio == AspectRatioOption.FULL) {
+                                RoundedCornerShape(0.dp)
+                            } else RoundedCornerShape(14.dp),
+                        ),
                 ) {
                     if (hasCameraPermission && cameraError == null) {
                         AndroidView(
@@ -540,12 +701,10 @@ fun CameraScreen(
                         )
                     }
 
-                    // Drafting grid overlay
                     if (config.showGrid && hasCameraPermission && cameraError == null) {
                         RuleOfThirdsGrid()
                     }
 
-                    // Horizon level gauge
                     if (config.showLevelGauge && telemetry.compass.isAvailable && hasCameraPermission) {
                         HorizonLevelBar(
                             rollDegrees = telemetry.compass.rollDegrees,
@@ -553,7 +712,6 @@ fun CameraScreen(
                         )
                     }
 
-                    // Focus reticle
                     focusPoint?.let { pt ->
                         Box(
                             modifier = Modifier
@@ -563,6 +721,44 @@ fun CameraScreen(
                                 .size(56.dp)
                                 .border(1.5.dp, SafetyAmber, RoundedCornerShape(4.dp)),
                         )
+                    }
+
+                    // Recording badge while capturing video
+                    if (isRecordingVideo) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.72f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, HazardRed),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(HazardRed),
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "REC %02d:%02d",
+                                        recordingSeconds / 60,
+                                        recordingSeconds % 60,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                            }
+                        }
                     }
 
                     // Live WYSIWYG Stamp Overlay
@@ -578,7 +774,7 @@ fun CameraScreen(
                         ),
                     )
 
-                    // Floating Company Logo Badge (when positioned outside the stamp header)
+                    // Floating Company Logo Badge
                     if (config.showLogo && config.logoPosition != LogoPosition.STAMP_HEADER) {
                         val logoAlign = when {
                             config.logoPosition == LogoPosition.TOP_LEFT && config.position == StampPosition.BOTTOM -> Alignment.TopStart
@@ -595,7 +791,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // Zoom indicator pill (stays clear of floating logo corner)
+                    // Zoom indicator pill
                     if (hasCameraPermission && cameraError == null && maxZoom > 1.2f) {
                         val logoOnRight = config.showLogo && config.logoPosition == LogoPosition.TOP_RIGHT
                         val zoomAlign = when {
@@ -631,7 +827,7 @@ fun CameraScreen(
                         }
                     }
 
-                    // Compass quick readout badge when dial is hidden
+                    // Compass badge when dial is hidden
                     if (!config.showCompassDial && telemetry.compass.isAvailable) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.55f),
@@ -665,7 +861,6 @@ fun CameraScreen(
                         }
                     }
 
-                    // Shutter flash feedback
                     if (flashAlpha.value > 0.01f) {
                         Box(
                             modifier = Modifier
@@ -677,223 +872,300 @@ fun CameraScreen(
                 }
             }
 
-            // QUICK CAPTION & STYLE STRIP
-            Row(
+            // QUICK CAPTION, TAGS & STYLE STRIP
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .zIndex(2f)
+                    .background(AsphaltBlack),
             ) {
-                Surface(
-                    color = GraphiteCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (config.caption.isNotBlank() || config.projectName.isNotBlank()) {
-                            SafetyAmber.copy(alpha = 0.65f)
-                        } else SlateOutline,
-                    ),
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showCaptionSheet = true }
-                        .testTag("quick_caption_button"),
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
+                    Surface(
+                        color = GraphiteCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (config.caption.isNotBlank() || config.projectName.isNotBlank() || config.weatherTagName.isNotBlank()) {
+                                SafetyAmber.copy(alpha = 0.65f)
+                            } else SlateOutline,
+                        ),
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isRecordingVideo) { showCaptionSheet = true }
+                            .testTag("quick_caption_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.EditNote,
-                            contentDescription = stringResource(R.string.cd_open_caption),
-                            tint = SafetyAmber,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = buildString {
-                                if (config.projectName.isNotBlank()) append(config.projectName)
-                                if (config.projectName.isNotBlank() && config.caption.isNotBlank()) append(" • ")
-                                if (config.caption.isNotBlank()) append(config.caption)
-                                if (isEmpty()) append("Add site caption & tag…")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (config.caption.isNotBlank() || config.projectName.isNotBlank()) {
-                                Color.White
-                            } else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                // Instant stamp style cycle pill
-                Surface(
-                    color = GraphiteCard,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, SlateOutline),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            viewModel.updateConfig { cur ->
-                                val next = when (cur.style) {
-                                    StampStyle.SITE_BAR -> StampStyle.BLUEPRINT
-                                    StampStyle.BLUEPRINT -> StampStyle.MINIMAL
-                                    StampStyle.MINIMAL -> StampStyle.SITE_BAR
-                                }
-                                cur.copy(style = next)
-                            }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.EditNote,
+                                contentDescription = stringResource(R.string.cd_open_caption),
+                                tint = SafetyAmber,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = buildString {
+                                    if (config.projectName.isNotBlank()) append(config.projectName)
+                                    if (config.weatherTagName.isNotBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(config.weatherTagName)
+                                    }
+                                    if (config.caption.isNotBlank()) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append(config.caption)
+                                    }
+                                    if (isEmpty()) append("Caption, tags & cuaca…")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (config.caption.isNotBlank() || config.projectName.isNotBlank() || config.weatherTagName.isNotBlank()) {
+                                    Color.White
+                                } else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                        .testTag("cycle_style_button"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    }
+
+                    Surface(
+                        color = GraphiteCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, SlateOutline),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isRecordingVideo) {
+                                viewModel.updateConfig { cur ->
+                                    val next = when (cur.style) {
+                                        StampStyle.SITE_BAR -> StampStyle.BLUEPRINT
+                                        StampStyle.BLUEPRINT -> StampStyle.MINIMAL
+                                        StampStyle.MINIMAL -> StampStyle.SITE_BAR
+                                    }
+                                    cur.copy(style = next)
+                                }
+                            }
+                            .testTag("cycle_style_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Style,
-                            contentDescription = "Cycle stamp style",
-                            tint = SafetyAmber,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = config.style.label,
-                            style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Style,
+                                contentDescription = "Cycle stamp style",
+                                tint = SafetyAmber,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = config.style.label,
+                                style = MaterialTheme.typography.labelLarge.copy(color = Color.White),
+                            )
+                        }
                     }
                 }
-            }
 
-            // BOTTOM SHUTTER DECK
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 28.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Gallery thumbnail / count
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(GraphiteCard)
-                        .border(1.5.dp, SlateOutline, RoundedCornerShape(14.dp))
-                        .clickable { onOpenGallery() }
-                        .testTag("open_gallery_button"),
-                    contentAlignment = Alignment.Center,
+                // PHOTO / VIDEO MODE SWITCHER
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (latestPhoto != null) {
-                        AsyncImage(
-                            model = latestPhoto?.uriString,
-                            contentDescription = stringResource(R.string.cd_open_gallery),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        if (allPhotos.isNotEmpty()) {
+                    CaptureMode.entries.forEach { mode ->
+                        val active = captureMode == mode
+                        Surface(
+                            color = if (active) {
+                                if (mode == CaptureMode.VIDEO) HazardRed.copy(alpha = 0.22f) else SafetyAmber.copy(alpha = 0.2f)
+                            } else Color.Transparent,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .padding(horizontal = 6.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isRecordingVideo) { viewModel.setCaptureMode(mode) }
+                                .testTag("mode_${mode.name.lowercase()}_button"),
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = when {
+                                        active && mode == CaptureMode.VIDEO -> HazardRed
+                                        active -> SafetyAmber
+                                        else -> Color.White.copy(alpha = 0.6f)
+                                    },
+                                ),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                // BOTTOM SHUTTER / RECORD DECK
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    // Gallery thumbnail
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(GraphiteCard)
+                            .border(1.5.dp, SlateOutline, RoundedCornerShape(14.dp))
+                            .clickable(enabled = !isRecordingVideo) { onOpenGallery() }
+                            .testTag("open_gallery_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (latestPhoto != null) {
+                            if (latestPhoto?.mediaType == "VIDEO") {
+                                Icon(
+                                    imageVector = Icons.Filled.Videocam,
+                                    contentDescription = stringResource(R.string.cd_open_gallery),
+                                    tint = SafetyAmber,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = latestPhoto?.uriString,
+                                    contentDescription = stringResource(R.string.cd_open_gallery),
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            if (allPhotos.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(3.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(SafetyAmber)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                ) {
+                                    Text(
+                                        text = allPhotos.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = AsphaltBlack,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = stringResource(R.string.cd_open_gallery),
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+
+                    // Tactile Shutter (Photo) or Record/Stop (Video) button
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+                    val scale by animateFloatAsState(
+                        targetValue = if (isPressed) 0.88f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "shutter_scale",
+                    )
+
+                    val isVideo = captureMode == CaptureMode.VIDEO
+                    val ringColor = if (isVideo) HazardRed else SafetyAmber
+
+                    Box(
+                        modifier = Modifier
+                            .size(80.dp)
+                            .scale(scale)
+                            .clip(CircleShape)
+                            .border(3.dp, ringColor, CircleShape)
+                            .padding(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    !hasCameraPermission || cameraError != null -> SlateOutline
+                                    isVideo -> Color.Transparent
+                                    else -> Color.White
+                                }
+                            )
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                enabled = hasCameraPermission && cameraError == null && (isVideo || !isCapturing),
+                            ) {
+                                if (isVideo) toggleVideoRecording() else triggerCapture()
+                            }
+                            .testTag(if (isVideo) "record_video_button" else "shutter_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isVideo) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(3.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(SafetyAmber)
-                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    .size(if (isRecordingVideo) 28.dp else 56.dp)
+                                    .clip(RoundedCornerShape(if (isRecordingVideo) 6.dp else 28.dp))
+                                    .background(HazardRed),
+                            )
+                        } else {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = isCapturing,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
                             ) {
-                                Text(
-                                    text = allPhotos.size.toString(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        color = AsphaltBlack,
-                                        fontWeight = FontWeight.Bold,
-                                    ),
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(30.dp),
+                                    color = AsphaltBlack,
+                                    strokeWidth = 3.dp,
                                 )
                             }
                         }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = stringResource(R.string.cd_open_gallery),
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(24.dp),
-                        )
                     }
-                }
 
-                // Industrial Shutter Button
-                val interactionSource = remember { MutableInteractionSource() }
-                val isPressed by interactionSource.collectIsPressedAsState()
-                val scale by animateFloatAsState(
-                    targetValue = if (isPressed) 0.88f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "shutter_scale",
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(80.dp)
-                        .scale(scale)
-                        .clip(CircleShape)
-                        .border(3.dp, SafetyAmber, CircleShape)
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(if (hasCameraPermission && cameraError == null) Color.White else SlateOutline)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            enabled = hasCameraPermission && cameraError == null && !isCapturing,
-                        ) { triggerCapture() }
-                        .testTag("shutter_button"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = isCapturing,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
+                    // Switch camera lens
+                    Surface(
+                        color = GraphiteCard,
+                        shape = CircleShape,
+                        border = BorderStroke(1.5.dp, SlateOutline),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isRecordingVideo) { viewModel.toggleCameraLens() }
+                            .testTag("switch_camera_button"),
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(30.dp),
-                            color = AsphaltBlack,
-                            strokeWidth = 3.dp,
-                        )
-                    }
-                }
-
-                // Switch camera lens
-                Surface(
-                    color = GraphiteCard,
-                    shape = CircleShape,
-                    border = BorderStroke(1.5.dp, SlateOutline),
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .clickable { viewModel.toggleCameraLens() }
-                        .testTag("switch_camera_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Cameraswitch,
-                            contentDescription = stringResource(R.string.cd_switch_camera),
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Cameraswitch,
+                                contentDescription = stringResource(R.string.cd_switch_camera),
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Snackbar anchored above bottom shutter deck
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = 112.dp, start = 16.dp, end = 16.dp),
+                .padding(bottom = 160.dp, start = 16.dp, end = 16.dp),
         )
     }
 
@@ -902,12 +1174,18 @@ fun CameraScreen(
             config = config,
             captionPresets = captionPresets,
             projectPresets = projectPresets,
+            allTags = allTags,
             onDismiss = { showCaptionSheet = false },
-            onApply = { project, caption, inspector, phase ->
-                viewModel.saveCaptionFields(project, caption, inspector, phase)
+            onManageTags = onOpenTags,
+            onApply = { project, caption, inspector, phaseName, phaseShort, phaseColor, weatherName, weatherColor ->
+                viewModel.saveCaptionFields(
+                    project, caption, inspector,
+                    phaseName, phaseShort, phaseColor,
+                    weatherName, weatherColor,
+                )
             },
-            onSaveCaptionPreset = { text, phase ->
-                viewModel.addCaptionPreset(text, phase)
+            onSaveCaptionPreset = { text, phaseName ->
+                viewModel.addCaptionPreset(text, phaseName)
             },
             onSaveProjectPreset = { text ->
                 viewModel.addProjectPreset(text)
@@ -921,27 +1199,28 @@ private fun GpsStatusPill(
     status: LocationStatus,
     accuracyMeters: Float?,
     unit: com.example.model.MeasurementUnit,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val (dotColor, label, icon) = when (status) {
         LocationStatus.LOCKED -> Triple(
             SignalEmerald,
-            accuracyMeters?.let { "GPS ${formatAccuracy(it, unit)}" } ?: "GPS LOCK",
+            accuracyMeters?.let { formatAccuracy(it, unit) } ?: "GPS",
             Icons.Outlined.LocationOn,
         )
         LocationStatus.SEARCHING -> Triple(
             SafetyAmber,
-            "GPS FIX…",
+            "GPS…",
             Icons.Outlined.LocationOn,
         )
         LocationStatus.NO_PERMISSION -> Triple(
             HazardRed,
-            "ENABLE GPS",
+            "GPS OFF",
             Icons.Outlined.LocationOff,
         )
         LocationStatus.UNAVAILABLE -> Triple(
             HazardRed,
-            "NO SIGNAL",
+            "NO GPS",
             Icons.Outlined.LocationOff,
         )
     }
@@ -950,22 +1229,22 @@ private fun GpsStatusPill(
         color = GraphiteCard,
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(1.dp, dotColor.copy(alpha = 0.55f)),
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(20.dp))
             .clickable { onClick() }
             .testTag("gps_status_pill"),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = dotColor,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = label,
@@ -974,6 +1253,7 @@ private fun GpsStatusPill(
                     fontWeight = FontWeight.SemiBold,
                 ),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
