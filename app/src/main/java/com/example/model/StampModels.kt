@@ -79,6 +79,18 @@ enum class FlashModeOption(val label: String) {
     ON("On"),
 }
 
+enum class VideoQualityOption(val label: String, val shortLabel: String) {
+    SD("SD 480p", "480p"),
+    HD("HD 720p", "720p"),
+    FHD("FHD 1080p", "1080p"),
+}
+
+enum class SelfTimerOption(val label: String, val seconds: Int) {
+    OFF("Off", 0),
+    THREE("3s", 3),
+    FIVE("5s", 5),
+}
+
 enum class PhaseTag(val label: String, val shortLabel: String, val colorHex: Long) {
     NONE("None", "NONE", 0xFF64748B),
     INSPECTION("Inspection", "INSP", 0xFFFFB020),
@@ -167,6 +179,11 @@ data class StampConfig(
     val phaseTagColorHex: Long = 0xFFFFB020,
     val weatherTagName: String = "",
     val weatherTagColorHex: Long = 0xFF38BDF8,
+    val burnVideoStamp: Boolean = true,
+    val videoQuality: VideoQualityOption = VideoQualityOption.HD,
+    val recordVideoAudio: Boolean = true,
+    val selfTimer: SelfTimerOption = SelfTimerOption.OFF,
+    val filePrefix: String = "SITESTAMP",
 )
 
 data class CapturedStampInfo(
@@ -262,4 +279,14 @@ fun formatAccuracy(meters: Float, unit: MeasurementUnit): String {
 fun buildMapGeoUri(lat: Double, lon: Double, label: String): String {
     val encoded = android.net.Uri.encode(label.ifBlank { "Site Photo" })
     return String.format(Locale.US, "geo:%.6f,%.6f?q=%.6f,%.6f(%s)", lat, lon, lat, lon, encoded)
+}
+
+fun sanitizeFilePrefix(raw: String): String {
+    val cleaned = raw.trim()
+        .uppercase(Locale.US)
+        .replace(Regex("[^A-Z0-9_-]"), "_")
+        .replace(Regex("_+"), "_")
+        .trim('_', '-')
+        .take(24)
+    return cleaned.ifBlank { "SITESTAMP" }
 }

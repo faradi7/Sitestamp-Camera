@@ -24,6 +24,28 @@ interface SitePhotoDao {
     @Query("DELETE FROM site_photos WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query(
+        """
+        UPDATE site_photos
+        SET projectName = :projectName,
+            caption = :caption,
+            inspectorName = :inspectorName,
+            phaseTag = :phaseTag,
+            phaseColorHex = :phaseColorHex,
+            weatherTag = :weatherTag
+        WHERE id = :id
+        """
+    )
+    suspend fun updateMetadata(
+        id: Long,
+        projectName: String,
+        caption: String,
+        inspectorName: String,
+        phaseTag: String,
+        phaseColorHex: Long,
+        weatherTag: String,
+    )
+
     @Delete
     suspend fun delete(photo: SitePhotoEntity)
 }

@@ -48,7 +48,7 @@ class SiteStampViewModel(
     val repository: SiteStampRepository,
     val locationTracker: LocationTracker,
     val compassTracker: CompassTracker,
-    private val stampRenderer: StampRenderer,
+    val stampRenderer: StampRenderer,
 ) : ViewModel() {
 
     init {
@@ -128,6 +128,9 @@ class SiteStampViewModel(
     private val _isRecordingVideo = MutableStateFlow(false)
     val isRecordingVideo: StateFlow<Boolean> = _isRecordingVideo.asStateFlow()
 
+    private val _isVideoPaused = MutableStateFlow(false)
+    val isVideoPaused: StateFlow<Boolean> = _isVideoPaused.asStateFlow()
+
     private val _recordingSeconds = MutableStateFlow(0)
     val recordingSeconds: StateFlow<Int> = _recordingSeconds.asStateFlow()
 
@@ -158,9 +161,10 @@ class SiteStampViewModel(
         }
     }
 
-    fun setRecordingState(recording: Boolean, elapsedSeconds: Int = 0) {
+    fun setRecordingState(recording: Boolean, elapsedSeconds: Int = 0, paused: Boolean = false) {
         _isRecordingVideo.value = recording
         _recordingSeconds.value = elapsedSeconds
+        _isVideoPaused.value = if (recording) paused else false
     }
 
     fun updateConfig(transform: (StampConfig) -> StampConfig) {
@@ -177,6 +181,17 @@ class SiteStampViewModel(
                 FlashModeOption.ON -> FlashModeOption.OFF
             }
             current.copy(flashMode = next)
+        }
+    }
+
+    fun cycleSelfTimer() {
+        updateConfig { current ->
+            val next = when (current.selfTimer) {
+                com.example.model.SelfTimerOption.OFF -> com.example.model.SelfTimerOption.THREE
+                com.example.model.SelfTimerOption.THREE -> com.example.model.SelfTimerOption.FIVE
+                com.example.model.SelfTimerOption.FIVE -> com.example.model.SelfTimerOption.OFF
+            }
+            current.copy(selfTimer = next)
         }
     }
 
@@ -483,6 +498,44 @@ class SiteStampViewModel(
         }
     }
 
+    fun updatePhotoMetadata(
+        id: Long,
+        projectName: String,
+        caption: String,
+        inspectorName: String,
+        phaseTag: String,
+        phaseColorHex: Long,
+        weatherTag: String,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                repository.updatePhotoMetadata(
+                    id = id,
+                    projectName = projectName,
+                    caption = caption,
+                    inspectorName = inspectorName,
+                    phaseTag = phaseTag,
+                    phaseColorHex = phaseColorHex,
+                    weatherTag = weatherTag,
+                )
+                _events.emit(CameraEvent.PhotoSaved(id, "Metadata updated"))
+            }.onFailure { err ->
+                _events.emit(CameraEvent.Error(err.message ?: "Failed to update metadata"))
+            }
+        }
+    }
+
+    fun exportReportCsv(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val count = repository.exportReportCsvToUri(uri)
+                _events.emit(CameraEvent.PhotoSaved(0L, "Exported CSV report ($count items)"))
+            }.onFailure { err ->
+                _events.emit(CameraEvent.Error(err.message ?: "Failed to export CSV report"))
+            }
+        }
+    }
+
     fun deletePhoto(photo: SitePhotoEntity, onDeleted: () -> Unit = {}) {
         viewModelScope.launch {
             repository.deletePhoto(photo)
@@ -492,6 +545,7 @@ class SiteStampViewModel(
 
     override fun onCleared() {
         stopSensors()
+        stampRenderer.releaseOverlayCache()
         super.onCleared()
     }
 

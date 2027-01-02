@@ -8,18 +8,23 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Surface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -68,6 +73,12 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.FlashlightOff
+import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Explore
@@ -78,7 +89,9 @@ import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -96,6 +109,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -135,9 +149,12 @@ import com.example.model.CaptureMode
 import com.example.model.FlashModeOption
 import com.example.model.LocationStatus
 import com.example.model.LogoPosition
+import com.example.model.SelfTimerOption
 import com.example.model.StampPosition
 import com.example.model.StampStyle
+import com.example.model.VideoQualityOption
 import com.example.model.formatAccuracy
+import com.example.model.sanitizeFilePrefix
 import com.example.ui.components.HorizonLevelBar
 import com.example.ui.components.RuleOfThirdsGrid
 import com.example.ui.components.StampLogoBadge
@@ -149,6 +166,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.SafetyAmber
 import com.example.ui.theme.SignalEmerald
 import com.example.ui.theme.SlateOutline
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -156,6 +174,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 @Composable
@@ -178,12 +197,19 @@ fun CameraScreen(
     val isFrontCamera by viewModel.isFrontCamera.collectAsStateWithLifecycle()
     val captureMode by viewModel.captureMode.collectAsStateWithLifecycle()
     val isRecordingVideo by viewModel.isRecordingVideo.collectAsStateWithLifecycle()
+    val isVideoPaused by viewModel.isVideoPaused.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val latestPhoto by viewModel.latestPhoto.collectAsStateWithLifecycle()
     val allPhotos by viewModel.allPhotos.collectAsStateWithLifecycle()
     val captionPresets by viewModel.captionPresets.collectAsStateWithLifecycle()
     val projectPresets by viewModel.projectPresets.collectAsStateWithLifecycle()
     val allTags by viewModel.allTags.collectAsStateWithLifecycle()
+
+    // Atomic snapshots read by CameraX OverlayEffect worker thread for real-time video stamp burn-in
+    val liveConfigRef = remember { AtomicReference(config) }
+    val liveTelemetryRef = remember { AtomicReference(telemetry) }
+    LaunchedEffect(config) { liveConfigRef.set(config) }
+    LaunchedEffect(telemetry) { liveTelemetryRef.set(telemetry) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -202,12 +228,19 @@ fun CameraScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
-    var recordingStartMs by remember { mutableStateOf(0L) }
+    var activeOverlayEffect by remember { mutableStateOf<OverlayEffect?>(null) }
+    var segmentStartMs by remember { mutableStateOf(0L) }
+    var accumulatedElapsedMs by remember { mutableStateOf(0L) }
     var pendingVideoFileName by remember { mutableStateOf("") }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var isTorchOn by remember { mutableStateOf(false) }
+    var selfTimerCountdown by remember { mutableIntStateOf(0) }
+    var timerJob by remember { mutableStateOf<Job?>(null) }
 
     val flashAlpha = remember { Animatable(0f) }
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
+    val overlayThread = remember { HandlerThread("VideoStampOverlay").apply { start() } }
+    val overlayHandler = remember { Handler(overlayThread.looper) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -232,7 +265,8 @@ fun CameraScreen(
         }
         val ts = System.currentTimeMillis()
         val dateTag = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(ts))
-        val fileName = "SITESTAMP_VID_$dateTag.mp4"
+        val safePrefix = sanitizeFilePrefix(config.filePrefix)
+        val fileName = "${safePrefix}_VID_$dateTag.mp4"
         pendingVideoFileName = fileName
 
         val values = ContentValues().apply {
@@ -254,21 +288,41 @@ fun CameraScreen(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
 
-        recordingStartMs = ts
+        accumulatedElapsedMs = 0L
+        segmentStartMs = ts
         val pending = vc.output.prepareRecording(context, outputOptions).apply {
-            if (hasAudio) {
+            if (hasAudio && config.recordVideoAudio) {
                 withAudioEnabled()
             }
         }
         activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
             when (event) {
                 is VideoRecordEvent.Start -> {
-                    viewModel.setRecordingState(true, 0)
+                    segmentStartMs = System.currentTimeMillis()
+                    accumulatedElapsedMs = 0L
+                    viewModel.setRecordingState(recording = true, elapsedSeconds = 0, paused = false)
+                }
+                is VideoRecordEvent.Pause -> {
+                    val now = System.currentTimeMillis()
+                    accumulatedElapsedMs += (now - segmentStartMs).coerceAtLeast(0L)
+                    val sec = (accumulatedElapsedMs / 1000L).toInt()
+                    viewModel.setRecordingState(recording = true, elapsedSeconds = sec, paused = true)
+                }
+                is VideoRecordEvent.Resume -> {
+                    segmentStartMs = System.currentTimeMillis()
+                    val sec = (accumulatedElapsedMs / 1000L).toInt()
+                    viewModel.setRecordingState(recording = true, elapsedSeconds = sec, paused = false)
                 }
                 is VideoRecordEvent.Finalize -> {
-                    val elapsed = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(1)
-                    viewModel.setRecordingState(false, 0)
+                    val totalMs = if (viewModel.isVideoPaused.value) {
+                        accumulatedElapsedMs
+                    } else {
+                        accumulatedElapsedMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+                    }
+                    val elapsed = (totalMs / 1000L).toInt().coerceAtLeast(1)
+                    viewModel.setRecordingState(recording = false, elapsedSeconds = 0, paused = false)
                     activeRecording = null
+                    accumulatedElapsedMs = 0L
                     if (!event.hasError()) {
                         val uri = event.outputResults.outputUri
                         viewModel.recordVideoSaved(uri, pendingVideoFileName, elapsed)
@@ -301,19 +355,29 @@ fun CameraScreen(
             context,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasAudio) {
+        if (config.recordVideoAudio && !hasAudio) {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
             startVideoRecording()
         }
     }
 
-    // Live recording timer ticker
-    LaunchedEffect(isRecordingVideo) {
-        while (isRecordingVideo) {
-            val sec = ((System.currentTimeMillis() - recordingStartMs) / 1000L).toInt().coerceAtLeast(0)
-            viewModel.setRecordingState(true, sec)
-            delay(500L)
+    fun togglePauseResumeVideo() {
+        val rec = activeRecording ?: return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (isVideoPaused) {
+            rec.resume()
+        } else {
+            rec.pause()
+        }
+    }
+
+    // Live recording timer ticker (respects pause/resume)
+    LaunchedEffect(isRecordingVideo, isVideoPaused) {
+        while (isRecordingVideo && !isVideoPaused) {
+            val totalMs = accumulatedElapsedMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+            viewModel.setRecordingState(true, (totalMs / 1000L).toInt(), paused = false)
+            delay(400L)
         }
     }
 
@@ -336,6 +400,14 @@ fun CameraScreen(
         }
     }
 
+    // Keep screen awake during field inspections & video recording
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
+
     // Lifecycle sensor management & resume permission refresh
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -347,7 +419,10 @@ fun CameraScreen(
                     viewModel.startSensors()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    timerJob?.cancel()
+                    selfTimerCountdown = 0
                     activeRecording?.stop()
+                    isTorchOn = false
                     viewModel.stopSensors()
                 }
                 else -> Unit
@@ -355,10 +430,14 @@ fun CameraScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            timerJob?.cancel()
             activeRecording?.stop()
+            activeOverlayEffect?.close()
+            activeOverlayEffect = null
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.stopSensors()
             captureExecutor.shutdown()
+            overlayThread.quitSafely()
         }
     }
 
@@ -389,8 +468,15 @@ fun CameraScreen(
         }
     }
 
-    // Bind CameraX whenever camera permission, lens, or mode changes
-    LaunchedEffect(hasCameraPermission, isFrontCamera, captureMode, previewViewRef) {
+    // Bind CameraX whenever camera permission, lens, mode, video quality, or burn-in option changes
+    LaunchedEffect(
+        hasCameraPermission,
+        isFrontCamera,
+        captureMode,
+        config.videoQuality,
+        config.burnVideoStamp,
+        previewViewRef,
+    ) {
         val previewView = previewViewRef ?: return@LaunchedEffect
         if (!hasCameraPermission) return@LaunchedEffect
 
@@ -410,20 +496,75 @@ fun CameraScreen(
                     CameraSelector.DEFAULT_BACK_CAMERA
                 }
 
+                // Safely close any previous overlay effect before rebinding
+                activeOverlayEffect?.close()
+                activeOverlayEffect = null
+                isTorchOn = false
+
                 cameraProvider.unbindAll()
 
                 val camera = if (captureMode == CaptureMode.VIDEO) {
+                    val orderedQualities = when (config.videoQuality) {
+                        VideoQualityOption.SD -> listOf(Quality.SD, Quality.HD, Quality.FHD)
+                        VideoQualityOption.HD -> listOf(Quality.HD, Quality.SD, Quality.FHD)
+                        VideoQualityOption.FHD -> listOf(Quality.FHD, Quality.HD, Quality.SD)
+                    }
                     val recorder = Recorder.Builder()
-                        .setQualitySelector(
-                            QualitySelector.fromOrderedList(
-                                listOf(Quality.HD, Quality.SD, Quality.FHD)
-                            )
-                        )
+                        .setQualitySelector(QualitySelector.fromOrderedList(orderedQualities))
                         .build()
-                    val vc = VideoCapture.withOutput(recorder)
+                    val vc = VideoCapture.Builder(recorder)
+                        .setTargetRotation(displayRot)
+                        .build()
                     videoCapture = vc
                     imageCapture = null
-                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+
+                    if (config.burnVideoStamp) {
+                        val overlay = OverlayEffect(
+                            CameraEffect.VIDEO_CAPTURE,
+                            0,
+                            overlayHandler,
+                        ) { err ->
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Video stamp overlay error: ${err.localizedMessage ?: "fallback active"}")
+                            }
+                        }
+                        overlay.setOnDrawListener { frame ->
+                            val canvas = frame.overlayCanvas
+                            val cfg = liveConfigRef.get()
+                            val tel = liveTelemetryRef.get()
+                            viewModel.stampRenderer.drawVideoFrameOverlay(
+                                targetCanvas = canvas,
+                                bufferWidth = frame.size.width,
+                                bufferHeight = frame.size.height,
+                                cropRect = frame.cropRect,
+                                rotationDegrees = frame.rotationDegrees,
+                                isMirroring = frame.isMirroring,
+                                config = cfg,
+                                telemetry = tel,
+                                timestampMillis = System.currentTimeMillis(),
+                            )
+                            true
+                        }
+                        val boundWithEffect = runCatching {
+                            val group = UseCaseGroup.Builder()
+                                .addUseCase(preview)
+                                .addUseCase(vc)
+                                .addEffect(overlay)
+                                .build()
+                            activeOverlayEffect = overlay
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, group)
+                        }
+                        boundWithEffect.getOrElse {
+                            overlay.close()
+                            activeOverlayEffect = null
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Burn-in video stamp unsupported on this camera, recording raw video.")
+                            }
+                            cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                        }
+                    } else {
+                        cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+                    }
                 } else {
                     val capture = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -457,7 +598,7 @@ fun CameraScreen(
         }, ContextCompat.getMainExecutor(context))
     }
 
-    fun triggerCapture() {
+    fun executeImmediateCapture() {
         val capture = imageCapture ?: return
         if (isCapturing) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -494,6 +635,29 @@ fun CameraScreen(
                 }
             },
         )
+    }
+
+    fun triggerCapture() {
+        if (isCapturing) return
+        if (selfTimerCountdown > 0) {
+            timerJob?.cancel()
+            selfTimerCountdown = 0
+            return
+        }
+        val seconds = config.selfTimer.seconds
+        if (seconds <= 0) {
+            executeImmediateCapture()
+        } else {
+            timerJob = scope.launch {
+                for (rem in seconds downTo 1) {
+                    selfTimerCountdown = rem
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    delay(1000L)
+                }
+                selfTimerCountdown = 0
+                executeImmediateCapture()
+            }
+        }
     }
 
     Box(
@@ -554,6 +718,22 @@ fun CameraScreen(
                             tint = if (config.flashMode == FlashModeOption.OFF) {
                                 Color.White.copy(alpha = 0.78f)
                             } else SafetyAmber,
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            val next = !isTorchOn
+                            activeCamera?.cameraControl?.enableTorch(next)
+                            isTorchOn = next
+                        },
+                        enabled = !isFrontCamera && activeCamera != null,
+                        modifier = Modifier.testTag("video_torch_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                            contentDescription = "Toggle flashlight",
+                            tint = if (isTorchOn) SafetyAmber else Color.White.copy(alpha = 0.78f),
                         )
                     }
                 }
@@ -723,12 +903,13 @@ fun CameraScreen(
                         )
                     }
 
-                    // Recording badge while capturing video
+                    // Recording / Paused badge while capturing video
                     if (isRecordingVideo) {
+                        val badgeColor = if (isVideoPaused) SafetyAmber else HazardRed
                         Surface(
-                            color = Color.Black.copy(alpha = 0.72f),
+                            color = Color.Black.copy(alpha = 0.78f),
                             shape = CircleShape,
-                            border = BorderStroke(1.dp, HazardRed),
+                            border = BorderStroke(1.2.dp, badgeColor),
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = 12.dp),
@@ -742,12 +923,13 @@ fun CameraScreen(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(HazardRed),
+                                        .background(badgeColor),
                                 )
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "REC %02d:%02d",
+                                        "%s %02d:%02d",
+                                        if (isVideoPaused) "PAUSED" else "REC",
                                         recordingSeconds / 60,
                                         recordingSeconds % 60,
                                     ),
@@ -757,7 +939,39 @@ fun CameraScreen(
                                         fontWeight = FontWeight.Bold,
                                     ),
                                 )
+                                if (config.burnVideoStamp) {
+                                    Text(
+                                        text = "• STAMP",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = SafetyAmber,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    // Self-timer countdown overlay
+                    if (selfTimerCountdown > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.65f))
+                                .border(2.5.dp, SafetyAmber, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = selfTimerCountdown.toString(),
+                                style = MaterialTheme.typography.displayMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = SafetyAmber,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                            )
                         }
                     }
 
@@ -791,7 +1005,7 @@ fun CameraScreen(
                         )
                     }
 
-                    // Zoom indicator pill
+                    // Glove-friendly quick zoom presets (1x / 2x / max)
                     if (hasCameraPermission && cameraError == null && maxZoom > 1.2f) {
                         val logoOnRight = config.showLogo && config.logoPosition == LogoPosition.TOP_RIGHT
                         val zoomAlign = when {
@@ -800,30 +1014,49 @@ fun CameraScreen(
                             logoOnRight -> Alignment.BottomStart
                             else -> Alignment.BottomEnd
                         }
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            shape = CircleShape,
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)),
+                        val zoomSteps = remember(minZoom, maxZoom) {
+                            buildList {
+                                add(1f.coerceIn(minZoom, maxZoom))
+                                if (maxZoom >= 2f) add(2f)
+                                if (maxZoom >= 4f) add(4f)
+                            }.distinct()
+                        }
+                        Row(
                             modifier = Modifier
                                 .align(zoomAlign)
-                                .padding(10.dp)
-                                .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
-                                .clickable {
-                                    val next = if (currentZoom < 1.8f) 2f.coerceAtMost(maxZoom) else minZoom
-                                    currentZoom = next
-                                    activeCamera?.cameraControl?.setZoomRatio(next)
-                                }
-                                .testTag("zoom_pill_button"),
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = String.format(Locale.US, "%.1fx", currentZoom),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = SafetyAmber,
-                                ),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                            zoomSteps.forEach { step ->
+                                val isCurrent = kotlin.math.abs(currentZoom - step) < 0.35f
+                                Surface(
+                                    color = if (isCurrent) SafetyAmber else Color.Black.copy(alpha = 0.58f),
+                                    shape = CircleShape,
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (isCurrent) SafetyAmber else Color.White.copy(alpha = 0.25f),
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            currentZoom = step
+                                            activeCamera?.cameraControl?.setZoomRatio(step)
+                                        }
+                                        .testTag("zoom_pill_${step.roundToInt()}x"),
+                                ) {
+                                    Text(
+                                        text = "${step.roundToInt()}x",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = if (isCurrent) AsphaltBlack else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -977,40 +1210,156 @@ fun CameraScreen(
                     }
                 }
 
-                // PHOTO / VIDEO MODE SWITCHER
+                // PHOTO / VIDEO MODE SWITCHER + FIELD QUICK TOGGLES
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CaptureMode.entries.forEach { mode ->
-                        val active = captureMode == mode
+                    // Left quick chip: Timer (Photo) or Stamp Burn-In status (Video)
+                    if (captureMode == CaptureMode.PHOTO) {
+                        val timerActive = config.selfTimer != SelfTimerOption.OFF
                         Surface(
-                            color = if (active) {
-                                if (mode == CaptureMode.VIDEO) HazardRed.copy(alpha = 0.22f) else SafetyAmber.copy(alpha = 0.2f)
-                            } else Color.Transparent,
+                            color = if (timerActive) SafetyAmber.copy(alpha = 0.2f) else GraphiteCard,
                             shape = CircleShape,
+                            border = BorderStroke(1.dp, if (timerActive) SafetyAmber else SlateOutline),
                             modifier = Modifier
-                                .padding(horizontal = 6.dp)
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
-                                .clickable(enabled = !isRecordingVideo) { viewModel.setCaptureMode(mode) }
-                                .testTag("mode_${mode.name.lowercase()}_button"),
+                                .clickable { viewModel.cycleSelfTimer() }
+                                .testTag("self_timer_button"),
                         ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = when {
-                                        active && mode == CaptureMode.VIDEO -> HazardRed
-                                        active -> SafetyAmber
-                                        else -> Color.White.copy(alpha = 0.6f)
-                                    },
-                                ),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Timer,
+                                    contentDescription = "Self timer",
+                                    tint = if (timerActive) SafetyAmber else Color.White.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = config.selfTimer.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = if (timerActive) SafetyAmber else Color.White.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                            }
                         }
+                    } else {
+                        Surface(
+                            color = if (config.burnVideoStamp) SafetyAmber.copy(alpha = 0.2f) else GraphiteCard,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, if (config.burnVideoStamp) SafetyAmber else SlateOutline),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isRecordingVideo) {
+                                    viewModel.updateConfig { it.copy(burnVideoStamp = !it.burnVideoStamp) }
+                                }
+                                .testTag("toggle_burn_video_stamp_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Verified,
+                                    contentDescription = "Burn stamp into video",
+                                    tint = if (config.burnVideoStamp) SafetyAmber else Color.White.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (config.burnVideoStamp) "STAMP" else "RAW",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = if (config.burnVideoStamp) SafetyAmber else Color.White.copy(alpha = 0.75f),
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CaptureMode.entries.forEach { mode ->
+                            val active = captureMode == mode
+                            Surface(
+                                color = if (active) {
+                                    if (mode == CaptureMode.VIDEO) HazardRed.copy(alpha = 0.22f) else SafetyAmber.copy(alpha = 0.2f)
+                                } else Color.Transparent,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isRecordingVideo) { viewModel.setCaptureMode(mode) }
+                                    .testTag("mode_${mode.name.lowercase()}_button"),
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = when {
+                                            active && mode == CaptureMode.VIDEO -> HazardRed
+                                            active -> SafetyAmber
+                                            else -> Color.White.copy(alpha = 0.6f)
+                                        },
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Right quick chip: Mic mute (Video) or Quality badge (Photo spacer keeps symmetry)
+                    if (captureMode == CaptureMode.VIDEO) {
+                        Surface(
+                            color = if (config.recordVideoAudio) GraphiteCard else HazardRed.copy(alpha = 0.18f),
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (config.recordVideoAudio) SlateOutline else HazardRed.copy(alpha = 0.65f),
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(enabled = !isRecordingVideo) {
+                                    viewModel.updateConfig { it.copy(recordVideoAudio = !it.recordVideoAudio) }
+                                }
+                                .testTag("video_mic_toggle_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (config.recordVideoAudio) Icons.Filled.Mic else Icons.Filled.MicOff,
+                                    contentDescription = "Toggle video audio",
+                                    tint = if (config.recordVideoAudio) Color.White else HazardRed,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = config.videoQuality.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(64.dp))
                     }
                 }
 
@@ -1136,24 +1485,46 @@ fun CameraScreen(
                         }
                     }
 
-                    // Switch camera lens
-                    Surface(
-                        color = GraphiteCard,
-                        shape = CircleShape,
-                        border = BorderStroke(1.5.dp, SlateOutline),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !isRecordingVideo) { viewModel.toggleCameraLens() }
-                            .testTag("switch_camera_button"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.Cameraswitch,
-                                contentDescription = stringResource(R.string.cd_switch_camera),
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp),
-                            )
+                    // Right action: Pause/Resume while recording video, otherwise Switch Camera Lens
+                    if (isRecordingVideo) {
+                        Surface(
+                            color = if (isVideoPaused) SafetyAmber else GraphiteCard,
+                            shape = CircleShape,
+                            border = BorderStroke(1.5.dp, if (isVideoPaused) SafetyAmber else SlateOutline),
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .clickable { togglePauseResumeVideo() }
+                                .testTag("pause_resume_video_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isVideoPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                    contentDescription = if (isVideoPaused) "Resume recording" else "Pause recording",
+                                    tint = if (isVideoPaused) AsphaltBlack else Color.White,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = GraphiteCard,
+                            shape = CircleShape,
+                            border = BorderStroke(1.5.dp, SlateOutline),
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .clickable { viewModel.toggleCameraLens() }
+                                .testTag("switch_camera_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Cameraswitch,
+                                    contentDescription = stringResource(R.string.cd_switch_camera),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
                         }
                     }
                 }

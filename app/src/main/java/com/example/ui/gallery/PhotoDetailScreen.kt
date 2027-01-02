@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.LocationOn
@@ -42,9 +43,15 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +89,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.DateFormatOption
+import com.example.model.TagCategory
 import com.example.model.buildMapGeoUri
 import com.example.model.formatAccuracy
 import com.example.model.formatAltitude
@@ -108,10 +117,12 @@ fun PhotoDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val config by viewModel.stampConfig.collectAsStateWithLifecycle()
+    val allTags by viewModel.allTags.collectAsStateWithLifecycle()
     val photo by viewModel.repository.observePhoto(photoId)
         .collectAsStateWithLifecycle(initialValue = null)
 
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showEditDialog by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
@@ -145,6 +156,16 @@ fun PhotoDetailScreen(
                     )
                     photo?.let { item ->
                         val isVideo = item.mediaType == "VIDEO"
+                        IconButton(
+                            onClick = { showEditDialog = true },
+                            modifier = Modifier.testTag("edit_metadata_button"),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Edit,
+                                contentDescription = "Edit metadata",
+                                tint = SafetyAmber,
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val uri = Uri.parse(item.uriString)
@@ -502,6 +523,179 @@ fun PhotoDetailScreen(
                         )
                     }
                 }
+            }
+
+            if (showEditDialog) {
+                var editProject by remember(item.id) { mutableStateOf(item.projectName) }
+                var editCaption by remember(item.id) { mutableStateOf(item.caption) }
+                var editInspector by remember(item.id) { mutableStateOf(item.inspectorName) }
+                var editPhase by remember(item.id) { mutableStateOf(item.phaseTag) }
+                var editPhaseColor by remember(item.id) { mutableLongStateOf(item.phaseColorHex) }
+                var editWeather by remember(item.id) { mutableStateOf(item.weatherTag) }
+
+                val phaseTags = remember(allTags) { allTags.filter { it.category == TagCategory.PHASE.name } }
+                val weatherTags = remember(allTags) { allTags.filter { it.category == TagCategory.WEATHER.name } }
+
+                AlertDialog(
+                    onDismissRequest = { showEditDialog = false },
+                    containerColor = ObsidianSurface,
+                    title = { Text("Edit Site Metadata") },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = editProject,
+                                onValueChange = { editProject = it },
+                                label = { Text("Project / Site") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SafetyAmber,
+                                    unfocusedBorderColor = SlateOutline,
+                                    focusedLabelColor = SafetyAmber,
+                                    cursorColor = SafetyAmber,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = editCaption,
+                                onValueChange = { editCaption = it },
+                                label = { Text("Caption / Field Note") },
+                                minLines = 2,
+                                maxLines = 4,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SafetyAmber,
+                                    unfocusedBorderColor = SlateOutline,
+                                    focusedLabelColor = SafetyAmber,
+                                    cursorColor = SafetyAmber,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = editInspector,
+                                onValueChange = { editInspector = it },
+                                label = { Text("Inspector / Crew") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = SafetyAmber,
+                                    unfocusedBorderColor = SlateOutline,
+                                    focusedLabelColor = SafetyAmber,
+                                    cursorColor = SafetyAmber,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = "STATUS / PHASE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = editPhase.isBlank() || editPhase.equals("NONE", ignoreCase = true),
+                                    onClick = { editPhase = "" },
+                                    label = { Text("None") },
+                                )
+                                phaseTags.forEach { tag ->
+                                    val selected = editPhase.equals(tag.name, ignoreCase = true)
+                                    val c = Color(tag.colorHex)
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            editPhase = tag.name
+                                            editPhaseColor = tag.colorHex
+                                        },
+                                        label = { Text(tag.name) },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c),
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = c.copy(alpha = 0.24f),
+                                            selectedLabelColor = Color.White,
+                                        ),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "CUACA / WEATHER",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = editWeather.isBlank(),
+                                    onClick = { editWeather = "" },
+                                    label = { Text("None") },
+                                )
+                                weatherTags.forEach { tag ->
+                                    val selected = editWeather.equals(tag.name, ignoreCase = true)
+                                    val c = Color(tag.colorHex)
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { editWeather = tag.name },
+                                        label = { Text(tag.name) },
+                                        leadingIcon = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(c),
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = c.copy(alpha = 0.24f),
+                                            selectedLabelColor = Color.White,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showEditDialog = false
+                                viewModel.updatePhotoMetadata(
+                                    id = item.id,
+                                    projectName = editProject,
+                                    caption = editCaption,
+                                    inspectorName = editInspector,
+                                    phaseTag = editPhase,
+                                    phaseColorHex = editPhaseColor,
+                                    weatherTag = editWeather,
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Metadata updated")
+                                }
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = SafetyAmber),
+                        ) {
+                            Text("Save")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showEditDialog = false }) {
+                            Text("Cancel")
+                        }
+                    },
+                )
             }
 
             if (showDeleteDialog) {

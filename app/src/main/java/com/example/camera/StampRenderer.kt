@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.ExifInterface
@@ -34,6 +36,7 @@ import com.example.model.formatAltitude
 import com.example.model.formatBearing
 import com.example.model.formatCoordinates
 import com.example.model.formatTimestamp
+import com.example.model.sanitizeFilePrefix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,6 +69,119 @@ class StampRenderer(private val context: Context) {
         ResourcesCompat.getFont(context, R.font.inter) ?: Typeface.SANS_SERIF
     }
 
+    private val cacheLock = Any()
+    private var cachedLogoPath: String? = null
+    private var cachedLogoBitmap: Bitmap? = null
+
+    private var cachedOverlayBitmap: Bitmap? = null
+    private var cachedOverlayKey: String? = null
+    private val overlayBlitPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    fun drawVideoFrameOverlay(
+        targetCanvas: Canvas,
+        bufferWidth: Int,
+        bufferHeight: Int,
+        cropRect: Rect,
+        rotationDegrees: Int,
+        isMirroring: Boolean,
+        config: StampConfig,
+        telemetry: TelemetryState,
+        timestampMillis: Long,
+    ) {
+        targetCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        if (bufferWidth <= 0 || bufferHeight <= 0) return
+
+        val safeCrop = if (cropRect.width() > 0 && cropRect.height() > 0) {
+            Rect(
+                cropRect.left.coerceIn(0, bufferWidth),
+                cropRect.top.coerceIn(0, bufferHeight),
+                cropRect.right.coerceIn(0, bufferWidth),
+                cropRect.bottom.coerceIn(0, bufferHeight),
+            )
+        } else {
+            Rect(0, 0, bufferWidth, bufferHeight)
+        }
+        if (safeCrop.width() <= 0 || safeCrop.height() <= 0) return
+
+        val normalizedRot = ((rotationDegrees % 360) + 360) % 360
+        val swapDims = normalizedRot == 90 || normalizedRot == 270
+        val uprightW = if (swapDims) safeCrop.height() else safeCrop.width()
+        val uprightH = if (swapDims) safeCrop.width() else safeCrop.height()
+        if (uprightW < 32 || uprightH < 32) return
+
+        val secTick = timestampMillis / 1000L
+        val azInt = if (telemetry.compass.isAvailable) {
+            ((telemetry.compass.azimuthDegrees % 360f) + 360f).roundToInt() % 360
+        } else -1
+        val loc = telemetry.location
+        val key = buildString {
+            append(uprightW).append('x').append(uprightH).append('|')
+            append(secTick).append('|')
+            append(azInt).append('|')
+            append(loc.status.ordinal).append('|')
+            append(String.format(Locale.US, "%.6f,%.6f", loc.latitude, loc.longitude)).append('|')
+            append(loc.altitudeMeters?.roundToInt() ?: "n").append('|')
+            append(loc.accuracyMeters?.roundToInt() ?: "n").append('|')
+            append(loc.addressLine).append('|')
+            append(config.style.ordinal).append('|')
+            append(config.position.ordinal).append('|')
+            append((config.backingOpacity * 100).roundToInt()).append('|')
+            append(config.fontScale.ordinal).append('|')
+            append(config.dateFormat.ordinal).append('|')
+            append(config.coordFormat.ordinal).append('|')
+            append(config.unit.ordinal).append('|')
+            append(config.showTimezone).append(config.showTimestamp).append(config.showCoordinates)
+            append(config.showAddress).append(config.showAltitude).append(config.showAccuracy)
+            append(config.showCompassDial).append(config.showHeadingText).append(config.showProjectName)
+            append(config.showPhaseTag).append(config.showWeatherTag).append(config.showCaption)
+            append(config.showInspector).append(config.showLogo).append('|')
+            append(config.projectName).append('|')
+            append(config.caption).append('|')
+            append(config.inspectorName).append('|')
+            append(config.phaseTagName).append('|').append(config.phaseTagShort).append('|').append(config.phaseTagColorHex).append('|')
+            append(config.weatherTagName).append('|').append(config.weatherTagColorHex).append('|')
+            append(config.customLogoPath).append('|').append(config.logoPosition.ordinal).append('|')
+            append((config.logoScale * 100).roundToInt()).append('|').append(config.logoBacking.ordinal)
+        }
+
+        synchronized(cacheLock) {
+            var overlayBmp = cachedOverlayBitmap
+            if (overlayBmp == null || overlayBmp.isRecycled || overlayBmp.width != uprightW || overlayBmp.height != uprightH) {
+                overlayBmp?.recycle()
+                overlayBmp = Bitmap.createBitmap(uprightW, uprightH, Bitmap.Config.ARGB_8888)
+                cachedOverlayBitmap = overlayBmp
+                cachedOverlayKey = null
+            }
+
+            if (cachedOverlayKey != key) {
+                val bmpCanvas = Canvas(overlayBmp)
+                bmpCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                drawStampOverlay(bmpCanvas, uprightW, uprightH, config, telemetry, timestampMillis)
+                cachedOverlayKey = key
+            }
+
+            targetCanvas.save()
+            targetCanvas.translate(safeCrop.exactCenterX(), safeCrop.exactCenterY())
+            if (normalizedRot != 0) {
+                targetCanvas.rotate(-normalizedRot.toFloat())
+            }
+            if (isMirroring) {
+                targetCanvas.scale(-1f, 1f)
+            }
+            targetCanvas.translate(-uprightW / 2f, -uprightH / 2f)
+            targetCanvas.drawBitmap(overlayBmp, 0f, 0f, overlayBlitPaint)
+            targetCanvas.restore()
+        }
+    }
+
+    fun releaseOverlayCache() {
+        synchronized(cacheLock) {
+            cachedOverlayBitmap?.recycle()
+            cachedOverlayBitmap = null
+            cachedOverlayKey = null
+        }
+    }
+
     suspend fun renderAndSave(
         source: Bitmap,
         config: StampConfig,
@@ -81,6 +197,7 @@ class StampRenderer(private val context: Context) {
                 bitmap = oriented,
                 suffix = "ORIG",
                 timestampMillis = timestampMillis,
+                filePrefix = config.filePrefix,
             )
         }
 
@@ -96,6 +213,7 @@ class StampRenderer(private val context: Context) {
             bitmap = stamped,
             suffix = "STAMP",
             timestampMillis = timestampMillis,
+            filePrefix = config.filePrefix,
         ).also {
             stamped.recycle()
         }
@@ -218,7 +336,7 @@ class StampRenderer(private val context: Context) {
             }
         } else null
 
-        if (logoBitmap != null) {
+        if (logoBitmap != null && !logoBitmap.isRecycled) {
             drawLogoBadgeCanvas(
                 canvas = canvas,
                 bitmap = logoBitmap,
@@ -229,20 +347,33 @@ class StampRenderer(private val context: Context) {
                 config = config,
                 stampRect = stampRect,
             )
-            logoBitmap.recycle()
         }
     }
 
     private fun loadLogoBitmap(customPath: String): Bitmap? {
-        if (customPath.isNotBlank()) {
-            val file = File(customPath)
-            if (file.exists()) {
-                runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()?.let { return it }
+        synchronized(cacheLock) {
+            val existing = cachedLogoBitmap
+            if (cachedLogoPath == customPath && existing != null && !existing.isRecycled) {
+                return existing
             }
+            val decoded = if (customPath.isNotBlank()) {
+                val file = File(customPath)
+                if (file.exists()) {
+                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                } else null
+            } else {
+                null
+            } ?: runCatching {
+                BitmapFactory.decodeResource(context.resources, R.drawable.logo_plne_default)
+            }.getOrNull()
+
+            if (existing != null && existing !== decoded && !existing.isRecycled) {
+                existing.recycle()
+            }
+            cachedLogoPath = customPath
+            cachedLogoBitmap = decoded
+            return decoded
         }
-        return runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.logo_plne_default)
-        }.getOrNull()
     }
 
     private fun drawLogoBadgeCanvas(
@@ -1021,9 +1152,11 @@ class StampRenderer(private val context: Context) {
         bitmap: Bitmap,
         suffix: String,
         timestampMillis: Long,
+        filePrefix: String = "SITESTAMP",
     ): SavedPhotoResult {
+        val safePrefix = sanitizeFilePrefix(filePrefix)
         val dateTag = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(timestampMillis))
-        val fileName = "SITESTAMP_${dateTag}_$suffix.jpg"
+        val fileName = "${safePrefix}_${dateTag}_$suffix.jpg"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {

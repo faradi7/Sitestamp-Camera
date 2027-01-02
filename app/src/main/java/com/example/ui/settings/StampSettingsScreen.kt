@@ -40,6 +40,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -50,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,10 +72,13 @@ import com.example.model.DateFormatOption
 import com.example.model.LogoBacking
 import com.example.model.LogoPosition
 import com.example.model.MeasurementUnit
+import com.example.model.SelfTimerOption
 import com.example.model.StampFontScale
 import com.example.model.StampPosition
 import com.example.model.StampStyle
+import com.example.model.VideoQualityOption
 import com.example.model.formatTimestamp
+import com.example.model.sanitizeFilePrefix
 import com.example.ui.camera.SiteStampViewModel
 import com.example.ui.components.StampLogoBadge
 import com.example.ui.components.StampOverlay
@@ -96,6 +102,7 @@ fun StampSettingsScreen(
     val projectPresets by viewModel.projectPresets.collectAsStateWithLifecycle()
     var previewOpacity by remember(config.backingOpacity) { mutableFloatStateOf(config.backingOpacity) }
     var previewLogoScale by remember(config.logoScale) { mutableFloatStateOf(config.logoScale) }
+    var prefixDraft by remember(config.filePrefix) { mutableStateOf(config.filePrefix) }
 
     val logoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -614,6 +621,108 @@ fun StampSettingsScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Manage Tags — Import / Export")
                 }
+            }
+
+            // FIELD & VIDEO OPTIONS
+            SectionCard(title = "FIELD & VIDEO") {
+                ToggleRow(
+                    title = "Burn Stamp on Video",
+                    subtitle = "Embeds live timestamp, GPS, compass & caption onto MP4",
+                    checked = config.burnVideoStamp,
+                ) { v ->
+                    viewModel.updateConfig { it.copy(burnVideoStamp = v) }
+                }
+                ToggleRow(
+                    title = "Record Video Audio",
+                    subtitle = "Capture microphone audio by default when recording",
+                    checked = config.recordVideoAudio,
+                ) { v ->
+                    viewModel.updateConfig { it.copy(recordVideoAudio = v) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Video Quality", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        VideoQualityOption.entries.forEach { q ->
+                            val selected = config.videoQuality == q
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.updateConfig { it.copy(videoQuality = q) } },
+                                label = { Text(q.shortLabel) },
+                                colors = chipColors(),
+                                border = chipBorder(selected),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Self-Timer", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SelfTimerOption.entries.forEach { opt ->
+                            val selected = config.selfTimer == opt
+                            FilterChip(
+                                selected = selected,
+                                onClick = { viewModel.updateConfig { it.copy(selfTimer = opt) } },
+                                label = { Text(opt.label) },
+                                colors = chipColors(),
+                                border = chipBorder(selected),
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = prefixDraft,
+                    onValueChange = { raw ->
+                        prefixDraft = raw.take(24)
+                    },
+                    label = { Text("File Name Prefix") },
+                    placeholder = { Text("SITESTAMP") },
+                    supportingText = {
+                        Text(
+                            text = "Preview: ${sanitizeFilePrefix(prefixDraft)}_20270101_120000_STAMP.jpg",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (prefixDraft != config.filePrefix) {
+                            OutlinedButton(
+                                onClick = {
+                                    val clean = sanitizeFilePrefix(prefixDraft)
+                                    prefixDraft = clean
+                                    viewModel.updateConfig { it.copy(filePrefix = clean) }
+                                },
+                                border = BorderStroke(1.dp, SafetyAmber),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = SafetyAmber),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .testTag("save_prefix_button"),
+                            ) {
+                                Text("Save")
+                            }
+                        }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SafetyAmber,
+                        unfocusedBorderColor = SlateOutline,
+                        focusedLabelColor = SafetyAmber,
+                        cursorColor = SafetyAmber,
+                        focusedContainerColor = ObsidianSurface,
+                        unfocusedContainerColor = ObsidianSurface,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("file_prefix_input"),
+                )
             }
 
             // CAMERA OPTIONS

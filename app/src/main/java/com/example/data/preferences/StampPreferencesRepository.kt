@@ -17,10 +17,13 @@ import com.example.model.LogoBacking
 import com.example.model.LogoPosition
 import com.example.model.MeasurementUnit
 import com.example.model.PhaseTag
+import com.example.model.SelfTimerOption
 import com.example.model.StampConfig
 import com.example.model.StampFontScale
 import com.example.model.StampPosition
 import com.example.model.StampStyle
+import com.example.model.VideoQualityOption
+import com.example.model.sanitizeFilePrefix
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -68,6 +71,11 @@ class StampPreferencesRepository(private val context: Context) {
         val PHASE_TAG_COLOR = longPreferencesKey("phase_tag_color")
         val WEATHER_TAG_NAME = stringPreferencesKey("weather_tag_name")
         val WEATHER_TAG_COLOR = longPreferencesKey("weather_tag_color")
+        val BURN_VIDEO_STAMP = booleanPreferencesKey("burn_video_stamp")
+        val VIDEO_QUALITY = stringPreferencesKey("video_quality")
+        val RECORD_VIDEO_AUDIO = booleanPreferencesKey("record_video_audio")
+        val SELF_TIMER = stringPreferencesKey("self_timer")
+        val FILE_PREFIX = stringPreferencesKey("file_prefix")
     }
 
     val configFlow: Flow<StampConfig> = context.stampDataStore.data.map { prefs ->
@@ -111,6 +119,11 @@ class StampPreferencesRepository(private val context: Context) {
             phaseTagColorHex = prefs[Keys.PHASE_TAG_COLOR] ?: 0xFFFFB020,
             weatherTagName = prefs[Keys.WEATHER_TAG_NAME] ?: "",
             weatherTagColorHex = prefs[Keys.WEATHER_TAG_COLOR] ?: 0xFF38BDF8,
+            burnVideoStamp = prefs[Keys.BURN_VIDEO_STAMP] ?: true,
+            videoQuality = prefs[Keys.VIDEO_QUALITY].toEnumOrDefault(VideoQualityOption.HD),
+            recordVideoAudio = prefs[Keys.RECORD_VIDEO_AUDIO] ?: true,
+            selfTimer = prefs[Keys.SELF_TIMER].toEnumOrDefault(SelfTimerOption.OFF),
+            filePrefix = prefs[Keys.FILE_PREFIX] ?: "SITESTAMP",
         )
     }
 
@@ -156,6 +169,11 @@ class StampPreferencesRepository(private val context: Context) {
                 phaseTagColorHex = prefs[Keys.PHASE_TAG_COLOR] ?: 0xFFFFB020,
                 weatherTagName = prefs[Keys.WEATHER_TAG_NAME] ?: "",
                 weatherTagColorHex = prefs[Keys.WEATHER_TAG_COLOR] ?: 0xFF38BDF8,
+                burnVideoStamp = prefs[Keys.BURN_VIDEO_STAMP] ?: true,
+                videoQuality = prefs[Keys.VIDEO_QUALITY].toEnumOrDefault(VideoQualityOption.HD),
+                recordVideoAudio = prefs[Keys.RECORD_VIDEO_AUDIO] ?: true,
+                selfTimer = prefs[Keys.SELF_TIMER].toEnumOrDefault(SelfTimerOption.OFF),
+                filePrefix = prefs[Keys.FILE_PREFIX] ?: "SITESTAMP",
             )
             val next = transform(current)
             prefs[Keys.STYLE] = next.style.name
@@ -197,6 +215,11 @@ class StampPreferencesRepository(private val context: Context) {
             prefs[Keys.PHASE_TAG_COLOR] = next.phaseTagColorHex
             prefs[Keys.WEATHER_TAG_NAME] = next.weatherTagName
             prefs[Keys.WEATHER_TAG_COLOR] = next.weatherTagColorHex
+            prefs[Keys.BURN_VIDEO_STAMP] = next.burnVideoStamp
+            prefs[Keys.VIDEO_QUALITY] = next.videoQuality.name
+            prefs[Keys.RECORD_VIDEO_AUDIO] = next.recordVideoAudio
+            prefs[Keys.SELF_TIMER] = next.selfTimer.name
+            prefs[Keys.FILE_PREFIX] = sanitizeFilePrefix(next.filePrefix)
         }
     }
 

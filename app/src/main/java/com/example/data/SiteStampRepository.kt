@@ -8,10 +8,14 @@ import com.example.data.local.SitePhotoEntity
 import com.example.data.local.SiteStampDatabase
 import com.example.data.local.SiteTagEntity
 import com.example.data.preferences.StampPreferencesRepository
+import com.example.model.DateFormatOption
 import com.example.model.StampConfig
 import com.example.model.TagCategory
+import com.example.model.formatBearing
+import com.example.model.formatTimestamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -47,6 +51,26 @@ class SiteStampRepository(
 
     suspend fun savePhotoRecord(entity: SitePhotoEntity): Long = photoDao.insert(entity)
 
+    suspend fun updatePhotoMetadata(
+        id: Long,
+        projectName: String,
+        caption: String,
+        inspectorName: String,
+        phaseTag: String,
+        phaseColorHex: Long,
+        weatherTag: String,
+    ) {
+        photoDao.updateMetadata(
+            id = id,
+            projectName = projectName.trim(),
+            caption = caption.trim(),
+            inspectorName = inspectorName.trim(),
+            phaseTag = phaseTag.trim(),
+            phaseColorHex = phaseColorHex,
+            weatherTag = weatherTag.trim(),
+        )
+    }
+
     suspend fun deletePhoto(entity: SitePhotoEntity) {
         withContext(Dispatchers.IO) {
             runCatching {
@@ -54,6 +78,49 @@ class SiteStampRepository(
                 context.contentResolver.delete(uri, null, null)
             }
             photoDao.deleteById(entity.id)
+        }
+    }
+
+    suspend fun exportReportCsvToUri(uri: Uri): Int = withContext(Dispatchers.IO) {
+        val photos = photoDao.observeAll().first()
+        val sb = StringBuilder()
+        // UTF-8 BOM so Microsoft Excel opens Indonesian text and degree symbols cleanly
+        sb.append('\uFEFF')
+        sb.appendLine(
+            "Timestamp,Type,DurationSec,FileName,Project,PhaseTag,WeatherTag,Caption,Inspector,Latitude,Longitude,AltitudeM,AccuracyM,Bearing,Address"
+        )
+        for (p in photos) {
+            val cols = listOf(
+                formatTimestamp(p.timestampMillis, DateFormatOption.ISO, true),
+                p.mediaType,
+                if (p.mediaType == "VIDEO") p.durationSeconds.toString() else "",
+                p.displayName,
+                p.projectName,
+                p.phaseTag,
+                p.weatherTag,
+                p.caption,
+                p.inspectorName,
+                p.latitude?.let { String.format(Locale.US, "%.6f", it) } ?: "",
+                p.longitude?.let { String.format(Locale.US, "%.6f", it) } ?: "",
+                p.altitudeMeters?.let { String.format(Locale.US, "%.1f", it) } ?: "",
+                p.accuracyMeters?.let { String.format(Locale.US, "%.1f", it) } ?: "",
+                p.azimuthDegrees?.let { formatBearing(it) } ?: "",
+                p.addressLine,
+            )
+            sb.appendLine(cols.joinToString(",") { csvEscape(it) })
+        }
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(sb.toString().toByteArray(Charsets.UTF_8))
+        } ?: error("Cannot write CSV report")
+        photos.size
+    }
+
+    private fun csvEscape(value: String): String {
+        val needsQuote = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+        return if (needsQuote) {
+            "\"${value.replace("\"", "\"\"")}\""
+        } else {
+            value
         }
     }
 

@@ -156,7 +156,7 @@ fun CaptionEditorSheet(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     Text(
-                        text = "Burns directly onto your next photo",
+                        text = "Burns directly onto your next photo & video",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

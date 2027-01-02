@@ -1,5 +1,9 @@
 package com.example.ui.gallery
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Videocam
@@ -66,7 +71,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -87,9 +94,15 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.SafetyAmber
 import com.example.ui.theme.SlateOutline
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private object VideoThumbCache {
+    val cache = LruCache<String, Bitmap>(24)
+}
 
 @Composable
 fun GalleryScreen(
@@ -110,6 +123,14 @@ fun GalleryScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.importAndStampUri(uri)
+        }
+    }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportReportCsv(uri)
         }
     }
 
@@ -192,6 +213,21 @@ fun GalleryScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (allPhotos.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                csvExportLauncher.launch("sitestamp_report_$stamp.csv")
+                            },
+                            modifier = Modifier.testTag("export_csv_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = "Export CSV report",
+                                tint = SafetyAmber,
+                            )
+                        }
                     }
                     OutlinedButton(
                         onClick = {
@@ -417,6 +453,27 @@ private fun PhotoGridCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (isVideo) {
+                val context = LocalContext.current
+                var thumb by remember(photo.uriString) {
+                    mutableStateOf(VideoThumbCache.cache.get(photo.uriString))
+                }
+                LaunchedEffect(photo.uriString) {
+                    if (thumb == null) {
+                        val extracted = withContext(Dispatchers.IO) {
+                            val retriever = MediaMetadataRetriever()
+                            runCatching {
+                                retriever.setDataSource(context, Uri.parse(photo.uriString))
+                                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }.getOrNull().also {
+                                runCatching { retriever.release() }
+                            }
+                        }
+                        if (extracted != null) {
+                            VideoThumbCache.cache.put(photo.uriString, extracted)
+                            thumb = extracted
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -427,12 +484,28 @@ private fun PhotoGridCard(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = "Play video",
-                        tint = SafetyAmber.copy(alpha = 0.92f),
-                        modifier = Modifier.size(52.dp),
-                    )
+                    thumb?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = photo.caption.ifBlank { photo.projectName.ifBlank { "Site video" } },
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = "Play video",
+                            tint = SafetyAmber.copy(alpha = 0.96f),
+                            modifier = Modifier.size(48.dp),
+                        )
+                    }
                 }
             } else {
                 AsyncImage(
